@@ -20,7 +20,7 @@ Processor failure behavior is controlled independently from SQL and output polic
 
 ## Configuration
 
-Processor configuration uses the `spark.pista.processor.` prefix. Public processors should use stable, documented keys. Pista does not provide Spark ML processors or MLflow integration; use Tributo for those capabilities.
+Processor configuration uses the `spark.pista.processor.` prefix. Public processors should use stable, documented keys. For migration guidance on removed Spark ML processors and MLflow integration, see the [support matrix](../SUPPORT_MATRIX.md#capability-status).
 
 ## Development rules
 
