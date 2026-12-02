@@ -28,7 +28,7 @@ describe known SBOM and security limitations of the 2.6.0 distribution.
 | Metrics and data-quality collection | Current | JVM unit and Spark-local tests |
 | Structured Streaming | Experimental | Spark-local tests; public recovery matrix is incomplete |
 | Kyuubi batch submission | Experimental | The documented external submission baseline does not establish a general recovery or compatibility promise |
-| Spark ML processors / MLflow integration | Removed from Pista | Use Tributo for model training, inference, experiment tracking, artifacts, and registry |
+| Spark ML processors / MLflow integration | Removed from Pista | Use Tributo for model training, inference, and bundle export. Use MLflow APIs directly for experiment tracking and model registry operations. |
 
 ## Verified adapter baselines
 

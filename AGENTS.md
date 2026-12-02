@@ -23,7 +23,7 @@ Pista connects Spark SQL computation with target delivery protocols. It owns:
 
 Pista does not provide a multi-tenant SQL gateway, a general workflow scheduler, a resource queue, an approval system, a complete CDC platform, a Kubernetes control plane, or universal cross-target exactly-once delivery. Cross-file dependencies, retries, timeouts, repair runs, and human intervention belong to an external scheduler.
 
-Machine-learning training, inference, model storage, and MLflow lifecycle management belong to Tributo. Pista does not provide a Python client or a PyPI runtime artifact.
+Machine-learning training, inference, and model bundle export and storage belong to Tributo. Pista does not provide a Python client or a PyPI runtime artifact.
 
 ## Source layout and module boundaries
 
