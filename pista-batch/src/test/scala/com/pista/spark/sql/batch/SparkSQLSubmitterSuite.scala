@@ -1,6 +1,6 @@
 package com.pista.spark.sql.batch
 
-import com.pista.spark.errors.{PistaExecutionException, PistaSQLFileException}
+import com.pista.spark.errors.{PistaConfigException, PistaExecutionException, PistaSQLFileException, PistaWriterException}
 import com.pista.spark.sql.functions.PistaFunctionInstaller
 import org.apache.spark.sql.SparkSession
 import org.scalatest.BeforeAndAfterAll
@@ -58,6 +58,157 @@ class SparkSQLSubmitterSuite extends AnyFunSuite with BeforeAndAfterAll {
     spark.conf.set("spark.pista.processor.classes", "")
     spark.conf.set("spark.pista.processor.errorPolicy", "fail-fast")
     spark.conf.set("spark.pista.metrics.enabled", "false")
+  }
+
+  private def withConfiguredJob(
+      sql: Option[String],
+      pipeline: Boolean)(run: (SparkSession, String) => Unit): Unit = {
+    val spark = SparkSQLSubmitter.sparkSession.newSession()
+    val temp = Files.createTempDirectory("pista-configured-job")
+    val script = temp.resolve("job.sql")
+    val output = temp.resolve("output").toString
+    try {
+      sql.foreach { content =>
+        Files.write(script, content.getBytes(StandardCharsets.UTF_8))
+        spark.conf.set("spark.pista.sqlFile_", script.toString)
+      }
+      spark.conf.set("spark.pista.pipeline.enabled", pipeline)
+      spark.conf.set("spark.pista.output.format", "parquet")
+      spark.conf.set("spark.pista.output.mode", "append")
+      spark.conf.set("spark.pista.output.path", output)
+      run(spark, output)
+    } finally deleteDirectory(temp.toFile)
+  }
+
+  test("configured SQL jobs retain legacy routing or deliver only the final pipeline query") {
+    val sql =
+      """CREATE TEMP VIEW pipeline_values AS SELECT 7 AS id;
+        |SELECT 1 AS id;
+        |WITH result AS (SELECT id + :offset AS id FROM pipeline_values)
+        |SELECT id FROM result""".stripMargin
+    Seq(false -> Seq(1, 9), true -> Seq(9)).foreach { case (pipeline, expected) =>
+      withConfiguredJob(Some(sql), pipeline) { (spark, output) =>
+        spark.conf.set("spark.pista.params.offset", "2")
+        spark.conf.set("spark.pista.params.offset.type", "int")
+        SparkSQLSubmitter.submitConfiguredJob(spark)
+        assert(spark.read.parquet(output).collect().map(_.getInt(0)).sorted.toSeq == expected)
+      }
+    }
+  }
+
+  test("a pipeline rejects a final INSERT or DDL before it changes Spark state") {
+    val prefix = "CREATE TEMP VIEW pipeline_destination AS SELECT 1 AS id;"
+    Seq(
+      "INSERT OVERWRITE DIRECTORY '${writePath}' USING parquet SELECT 2 AS id",
+      "DROP VIEW pipeline_destination"
+    ).foreach { command =>
+      withConfiguredJob(Some(prefix + command), pipeline = true) { (spark, output) =>
+        spark.conf.set("spark.pista.params.writePath", output)
+        val error = intercept[PistaExecutionException](SparkSQLSubmitter.submitConfiguredJob(spark))
+        assert(error.getErrorClass == "PISTA_PIPELINE_FINAL_QUERY_REQUIRED")
+        assert(spark.catalog.tableExists("pipeline_destination"))
+        assert(!new File(output).exists())
+      }
+    }
+  }
+
+  test("pipeline output failure does not execute processor callbacks") {
+    withConfiguredJob(Some("SELECT 1 AS id; SELECT 2 AS id"), pipeline = true) { (spark, output) =>
+      Files.createFile(new File(output).toPath)
+      CallbackTrackingProcessor.reset()
+      spark.conf.set("spark.pista.processor.enabled", true)
+      spark.conf.set("spark.pista.processor.classes", classOf[CallbackTrackingProcessor].getName)
+      spark.conf.set("spark.pista.output.errorPolicy", "continue-on-error")
+      val error = intercept[PistaExecutionException](SparkSQLSubmitter.submitConfiguredJob(spark))
+      assert(error.getErrorClass == "PISTA_SQL_EXECUTION_FAILED")
+      assert(CallbackTrackingProcessor.processCount.get() == 1)
+      assert(CallbackTrackingProcessor.callbackCount.get() == 0)
+    }
+  }
+
+  test("direct file input filters before projection and materializes before delivering selected columns") {
+    withConfiguredJob(None, pipeline = true) { (spark, output) =>
+      val input = new File(output).toPath.resolveSibling("input")
+      val checkpoint = input.resolveSibling("checkpoint")
+      spark.sql("SELECT * FROM VALUES (1, 'one'), (2, 'two') AS input(id, value)")
+        .write.parquet(input.toString)
+      spark.conf.set("spark.pista.pipeline.input.format", "parquet")
+      spark.conf.set("spark.pista.pipeline.input.path", input.toString)
+      spark.conf.set("spark.pista.pipeline.input.filter", "id = 2")
+      spark.conf.set("spark.pista.pipeline.input.columns", "value")
+      spark.conf.set("spark.pista.pipeline.output.columns", "value")
+      spark.conf.set("spark.pista.pipeline.materialize.path", checkpoint.toUri.toString)
+      SparkSQLSubmitter.submitConfiguredJob(spark)
+      val result = spark.read.parquet(output)
+      assert(result.columns.toSeq == Seq("value"))
+      assert(result.collect().map(_.getString(0)).toSeq == Seq("two"))
+      assert(new File(checkpoint.toString).list().isEmpty)
+    }
+  }
+
+  test("direct catalog input fails on unknown columns and releases its materialization on write failure") {
+    withConfiguredJob(None, pipeline = true) { (spark, output) =>
+      spark.sql("CREATE TEMP VIEW pipeline_source AS SELECT 2 AS id")
+      val checkpoint = new File(output).toPath.resolveSibling("checkpoint")
+      spark.conf.set("spark.pista.pipeline.input.table", "pipeline_source")
+      spark.conf.set("spark.pista.pipeline.input.columns", "unknown")
+      intercept[RuntimeException](SparkSQLSubmitter.submitConfiguredJob(spark))
+      assert(!new File(output).exists())
+
+      spark.conf.unset("spark.pista.pipeline.input.columns")
+      spark.conf.set("spark.pista.pipeline.materialize.path", checkpoint.toUri.toString)
+      Files.createFile(new File(output).toPath)
+      intercept[RuntimeException](SparkSQLSubmitter.submitConfiguredJob(spark))
+      assert(new File(checkpoint.toString).list().isEmpty)
+    }
+  }
+
+  test("a pipeline requires exactly one input") {
+    withConfiguredJob(None, pipeline = true) { (spark, _) =>
+      val missing = intercept[PistaConfigException] {
+        SparkSQLSubmitter.submitConfiguredJob(spark)
+      }
+      assert(missing.getErrorClass == "PISTA_CONFIG_INVALID_VALUE")
+      spark.conf.set("spark.pista.pipeline.input.table", "source")
+      spark.conf.set("spark.pista.pipeline.input.format", "parquet")
+      val conflicting = intercept[PistaConfigException] {
+        SparkSQLSubmitter.submitConfiguredJob(spark)
+      }
+      assert(conflicting.getErrorClass == "PISTA_CONFIG_INVALID_VALUE")
+    }
+  }
+
+  test("an invalid column list fails before the pipeline can execute SQL or deliver all columns") {
+    val sql = "CREATE TEMP VIEW pipeline_projection AS SELECT 1 AS id; SELECT * FROM pipeline_projection"
+    withConfiguredJob(Some(sql), pipeline = true) { (spark, output) =>
+      for {
+        direction <- Seq("input", "output")
+        columns <- Seq(",", "id,", " , ")
+      } {
+        val key = s"spark.pista.pipeline.$direction.columns"
+        spark.conf.set(key, columns)
+        val error = intercept[PistaConfigException](SparkSQLSubmitter.submitConfiguredJob(spark))
+        assert(error.getErrorClass == "PISTA_CONFIG_INVALID_VALUE")
+        assert(error.getMessage.contains(key))
+        assert(!spark.catalog.tableExists("pipeline_projection"))
+        assert(!new File(output).exists())
+        spark.conf.unset(key)
+      }
+    }
+  }
+
+  test("a pipeline with a missing or blank file output path fails before running SQL") {
+    val sql = "CREATE TEMP VIEW pipeline_no_destination AS SELECT 1 AS id; SELECT * FROM pipeline_no_destination"
+    withConfiguredJob(Some(sql), pipeline = true) { (spark, _) =>
+      val key = "spark.pista.output.path"
+      spark.conf.unset(key)
+      for (path <- Seq(None, Some(" "))) {
+        path.foreach(spark.conf.set(key, _))
+        val error = intercept[PistaWriterException](SparkSQLSubmitter.submitConfiguredJob(spark))
+        assert(error.getMessage.contains("Output path is required"))
+        assert(!spark.catalog.tableExists("pipeline_no_destination"))
+      }
+    }
   }
 
   // ==================== Basic SQL Execution ====================

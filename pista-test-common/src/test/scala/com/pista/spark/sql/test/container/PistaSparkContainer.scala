@@ -59,18 +59,18 @@ final class PistaSparkContainer(network: org.testcontainers.containers.Network,
   /** Execute SparkSQLSubmitter and return stdout, stderr, and the process exit code. */
   def submitResult(sqlFile: String,
                    params: util.Map[String, String],
+                   submitterConf: util.Map[String, String]): Container.ExecResult =
+    submitResult(Some(sqlFile), params, submitterConf)
+
+  def submitResult(sqlFile: Option[String],
+                   params: util.Map[String, String],
                    submitterConf: util.Map[String, String]): Container.ExecResult = {
     val assembly = sys.props.get("pista.it.submitter.jar").filter(_.trim.nonEmpty).getOrElse(
       throw new IllegalStateException("pista.it.submitter.jar is required for Submitter IT"))
-    val sqlPath = Paths.get(sqlFile)
     val jarPath = Paths.get(assembly)
-    require(java.nio.file.Files.isRegularFile(sqlPath), s"SQL file does not exist: $sqlFile")
     require(java.nio.file.Files.isRegularFile(jarPath), s"Submitter JAR does not exist: $assembly")
 
     copyFileToContainer(MountableFile.forHostPath(jarPath), "/opt/pista-it/pista-batch.jar")
-    // Files.createTempFile creates a 0600 file. The Spark image runs as the
-    // spark user, so preserve the content but explicitly copy it as readable.
-    copyFileToContainer(MountableFile.forHostPath(sqlPath, 420), "/opt/pista-it/query.sql")
 
     val requiresIceberg = submitterConf.asScala.keys.exists(_.startsWith("spark.sql.catalog."))
     val icebergJar = if (requiresIceberg) {
@@ -86,14 +86,18 @@ final class PistaSparkContainer(network: org.testcontainers.containers.Network,
     args ++= Seq(
       sparkSubmit,
       "--class", "com.pista.spark.sql.batch.SparkSQLSubmitter",
-      "--master", "local[*]",
-      "--files", "/opt/pista-it/query.sql")
+      "--master", "local[*]")
+    sqlFile.foreach { file =>
+      val path = Paths.get(file)
+      require(java.nio.file.Files.isRegularFile(path), s"SQL file does not exist: $file")
+      // Make the copy of the temporary host file readable to the Spark user.
+      copyFileToContainer(MountableFile.forHostPath(path, 420), "/opt/pista-it/query.sql")
+      args ++= Seq("--files", "/opt/pista-it/query.sql", "--conf", "spark.pista.sqlFile_=query.sql")
+    }
     icebergJar.foreach { _ =>
       args += "--jars"
       args += "/opt/pista-it/iceberg-runtime.jar"
     }
-    args += "--conf"
-    args += "spark.pista.sqlFile_=query.sql"
     params.asScala.toSeq.sortBy(_._1).foreach { case (key, value) =>
       args += "--conf"
       args += s"spark.pista.params.$key=$value"

@@ -27,6 +27,14 @@ Typed values are parsed by `ParamTypeParser`. Unsupported types and invalid valu
 
 The splitter recognizes semicolons while respecting quoted strings, quoted identifiers, line comments, block comments, and escapes. Tests cover empty input, nested-looking text, and unterminated constructs.
 
+## Pipeline SQL
+
+Set `spark.pista.pipeline.enabled=true` to deliver only the last query in the configured SQL file.
+Earlier statements can prepare temporary views or run Spark SQL commands. Earlier queries are
+analyzed without delivering their results. The last statement must produce a query DataFrame.
+Pista rejects a final command before running it. The default batch SQL mode delivers each query
+independently.
+
 ## File distribution
 
 Spark `--files` localizes files for the driver and executors. Pista preserves a readable driver-local path. If that path is unavailable and `spark.pista.sqlFile_` contains a plain filename, Pista resolves it with `SparkFiles.get`. Values containing path separators are not treated as distributed filenames. Use a unique filename and validate the behavior with the selected cluster manager.

@@ -6197,6 +6197,12 @@
     ],
     "sqlState": "42000"
   },
+  "PISTA_PIPELINE_FINAL_QUERY_REQUIRED": {
+    "message": [
+      "A pipeline SQL file must end with a query that produces a DataFrame."
+    ],
+    "sqlState": "42000"
+  },
   "PISTA_WRITER_NOT_FOUND": {
     "message": [
       "Writer for format <format> not found.",

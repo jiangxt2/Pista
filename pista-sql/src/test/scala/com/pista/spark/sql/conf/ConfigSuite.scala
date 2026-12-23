@@ -179,7 +179,20 @@ class ConfigSuite extends AnyFunSuite with BeforeAndAfterAll {
   }
 
   test("SubmitterConf should expose canonical keys without aliases") {
-    assert(SubmitterConf.allEntries.size == 88)
+    val keys = SubmitterConf.allEntries.map(_.key)
+    assert(keys.size == keys.distinct.size)
+    assert(keys.filter(_.startsWith("spark.pista.pipeline.")).toSet == Set(
+      "spark.pista.pipeline.enabled",
+      "spark.pista.pipeline.input.table",
+      "spark.pista.pipeline.input.format",
+      "spark.pista.pipeline.input.path",
+      "spark.pista.pipeline.input.schema",
+      "spark.pista.pipeline.input.filter",
+      "spark.pista.pipeline.input.columns",
+      "spark.pista.pipeline.output.columns",
+      "spark.pista.pipeline.output.table",
+      "spark.pista.pipeline.materialize.path"))
+    assert(!ConfigReader(Map.empty[String, String]).get(SubmitterConf.PIPELINE_ENABLED))
     assert(SubmitterConf.allEntries.forall(_.key.startsWith("spark.pista.")))
     assert(SubmitterConf.allEntries.forall(_.alternatives.isEmpty))
   }

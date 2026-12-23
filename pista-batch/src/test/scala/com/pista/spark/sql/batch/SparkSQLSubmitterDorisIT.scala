@@ -4,7 +4,7 @@ import com.pista.spark.sql.test.container.ContainerSuite
 import com.pista.spark.sql.test.util.TestDataGenerator
 
 class SparkSQLSubmitterDorisIT extends BatchSubmitterIT {
-  test("SparkSQLSubmitter within Spark 3.5.8 container Spark 3.5.8 output to container Doris") {
+  test("packaged pipelines write to Doris and read it directly with a filter and projection") {
     val doris = ContainerSuite.doris
     val table = TestDataGenerator.uniqueName("it_submit_doris").toLowerCase
     val connection = java.sql.DriverManager.getConnection(doris.mysqlJdbcUrl, "root", "")
@@ -22,8 +22,9 @@ class SparkSQLSubmitterDorisIT extends BatchSubmitterIT {
     } finally connection.close()
 
     submit(
-      "SELECT id, value FROM VALUES (1, 'one'), (2, 'two') AS input(id, value)",
+      "SELECT 3 AS id, 'ignored' AS value; SELECT id, value FROM VALUES (1, 'one'), (2, 'two') AS input(id, value)",
       Map(
+        "spark.pista.pipeline.enabled" -> "true",
         "spark.pista.output.format" -> "doris",
         "spark.pista.output.path" -> s"pista_test.$table",
         "spark.pista.output.mode" -> "append",
@@ -40,6 +41,20 @@ class SparkSQLSubmitterDorisIT extends BatchSubmitterIT {
         "spark.pista.output.options.doris.password" -> ""))
     val result = connectionForCount(doris.mysqlJdbcUrl, s"SELECT count() FROM pista_test.$table")
     assert(result == 2L)
+
+    val read = submitSourceResult(Map(
+      "spark.pista.pipeline.enabled" -> "true",
+      "spark.pista.pipeline.input.format" -> "doris",
+      "spark.pista.pipeline.input.path" -> s"pista_test.$table",
+      "spark.pista.pipeline.input.filter" -> "trim(value) = 'two'",
+      "spark.pista.pipeline.input.columns" -> "id",
+      "spark.pista.pipeline.input.options.doris.fenodes" -> doris.internalFeEndpoint,
+      "spark.pista.pipeline.input.options.doris.query.port" -> "9030",
+      "spark.pista.pipeline.input.options.doris.user" -> "root",
+      "spark.pista.pipeline.input.options.force.jdbc" -> "true"))
+    assert(read.getExitCode == 0, read.getStderr)
+    assert(read.getStdout.split("\n").map(_.replaceAll("\\s", ""))
+      .filter(_.startsWith("|")).toSeq == Seq("|id|", "|2|"))
   }
 
   private def connectionForCount(url: String, sql: String): Long = {

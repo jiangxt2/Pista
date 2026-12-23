@@ -5,6 +5,9 @@ import com.pista.spark.sql.conf.{ConfigReader, SubmitterConf}
 import com.pista.spark.sql.execution.datasources.writer.{OutputConfig, WriterRegistry}
 import org.apache.spark.internal.Logging
 import org.apache.spark.sql.DataFrame
+import org.apache.spark.sql.functions.lit
+
+import java.util.Locale
 
 /**
  **Output Routing: Writer Format Detection (SPI vs. Internal) and Write**
@@ -23,6 +26,19 @@ object OutputRouter extends Logging {
     options = conf.getAllWithPrefix(SubmitterConf.OUTPUT_OPTIONS_PREFIX)
   )
 
+  private[batch] def validateFileOutput(config: OutputConfig): Unit = {
+    if (sparkNativeFormats.contains(config.format.toLowerCase(Locale.ROOT)) &&
+        !WriterRegistry.isSupported(config.format)) {
+      requiredFilePath(config)
+      ()
+    }
+  }
+
+  private def requiredFilePath(config: OutputConfig): String =
+    config.path.filter(_.trim.nonEmpty).getOrElse {
+      throw PistaErrors.writerValidationError("Output path is required when using Spark DataFrameWriter")
+    }
+
   /**
    * Write results to storage (non-exception swallowing, re-throw original exception)
    *
@@ -38,6 +54,15 @@ object OutputRouter extends Logging {
     }
   }
 
+  private[batch] def writeTable(result: DataFrame, table: String, config: OutputConfig): Unit = {
+    val writer = result.writeTo(table).options(config.options)
+    config.mode.toLowerCase(Locale.ROOT) match {
+      case "append" => writer.append()
+      case "overwrite" => writer.overwrite(lit(true))
+      case mode => throw PistaErrors.writerValidationError(s"Unsupported table write mode: $mode")
+    }
+  }
+
   private def writeBuiltin(result: DataFrame, config: OutputConfig): Unit =
     config.format.toLowerCase match {
       case "console" =>
@@ -45,12 +70,11 @@ object OutputRouter extends Logging {
         val truncate = config.options.get("truncate").exists(_.toBoolean)
         result.show(numRows, truncate)
       case fmt if sparkNativeFormats.contains(fmt) =>
-        if (config.path.isEmpty)
-          throw PistaErrors.writerValidationError("Output path is required when using Spark DataFrameWriter")
+        val path = requiredFilePath(config)
         var writer = result.write.format(fmt).mode(config.mode)
         if (config.partitionBy.nonEmpty) writer = writer.partitionBy(config.partitionBy: _*)
         if (config.options.nonEmpty)     writer = writer.options(config.options)
-        writer.save(config.path.get)
+        writer.save(path)
       case _ =>
         throw PistaErrors.writerNotFoundError(config.format, WriterRegistry.availableFormats)
     }

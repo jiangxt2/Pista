@@ -40,7 +40,7 @@ import scala.util.{Failure, Success, Try}
  * }}}
  *
  */
-object MaterializationManager extends Logging {
+class MaterializationManager private[sql] (registerCleanupHook: Boolean) extends Logging {
 
   // ========== State Management ==========
 
@@ -75,14 +75,13 @@ object MaterializationManager extends Logging {
       // Generate Job ID: applicationId + timestamp
       val appId = spark.sparkContext.applicationId
       val timestamp = System.currentTimeMillis()
-      jobId = s"${appId}_$timestamp"
+      jobId = if (registerCleanupHook) s"${appId}_$timestamp" else s"${appId}_${UUID.randomUUID()}"
 
       // create the Job directory Job directory
       jobDir = s"$baseDir/$jobId"
 
-      logInfo(s"Initializing MaterializationManager")
-      logInfo(s"  Base directory: $baseDir")
-      logInfo(s"  Job directory: $jobDir")
+      logInfo("Initializing MaterializationManager")
+      logInfo(s"  Job directory: ${LogRedaction.fingerprint(jobDir)}")
       logInfo(s"  Job ID: $jobId")
       logInfo(s"  Application ID: $appId")
 
@@ -94,7 +93,7 @@ object MaterializationManager extends Logging {
       saveMetadata()
 
       // register Shutdown Hook
-      registerShutdownHook()
+      if (registerCleanupHook) registerShutdownHook()
 
       initialized = true
       logInfo("MaterializationManager initialized successfully")
@@ -136,7 +135,7 @@ object MaterializationManager extends Logging {
     val checkpointPath = s"$jobDir/checkpoint-$id"
 
     logInfo(s"Creating checkpoint: $id")
-    logInfo(s"  Path: $checkpointPath")
+    logInfo(s"  Path: ${LogRedaction.fingerprint(checkpointPath)}")
 
     // overwrite checkpoint
     val config = OutputConfig(
@@ -163,7 +162,7 @@ object MaterializationManager extends Logging {
 
     val checkpointedDF = reader.read(sparkSession, inputConfig)
 
-    logInfo(s"Checkpoint written to: $checkpointPath (eager=$eager)")
+    logInfo(s"Checkpoint written: $id (eager=$eager)")
 
     // create a handle
     val handle = CheckpointHandle(
@@ -265,11 +264,11 @@ object MaterializationManager extends Logging {
    * job completes. Job automatically called at the end (via) Shutdown Hook).
    */
   def cleanup(): Unit = {
-    if (!initialized) {
+    if (jobDir == null) {
       logInfo("MaterializationManager not initialized, nothing to cleanup")
     } else {
       logInfo("Cleaning up MaterializationManager...")
-      logInfo(s"  Job directory: $jobDir")
+      logInfo(s"  Job directory: ${LogRedaction.fingerprint(jobDir)}")
       logInfo(s"  Active checkpoints: ${registry.size}")
 
       // clear registry registration
@@ -311,22 +310,19 @@ object MaterializationManager extends Logging {
    * delete directory
    */
   private def deleteDirectory(path: String): Unit = {
+    val reference = LogRedaction.fingerprint(path)
     Try {
       val hadoopPath = new Path(path)
       val fs = FileSystem.get(hadoopPath.toUri, sparkSession.sparkContext.hadoopConfiguration)
-
-      if (fs.exists(hadoopPath)) {
-        fs.delete(hadoopPath, true)
-        logInfo(s"Deleted directory ${LogRedaction.fingerprint(path.toString)}")
-      } else {
-        logInfo(s"Directory does not exist: ${LogRedaction.fingerprint(path.toString)}")
-      }
+      !fs.exists(hadoopPath) || fs.delete(hadoopPath, true) || !fs.exists(hadoopPath)
     } match {
-      case Success(_) =>
-        logInfo(s"Successfully deleted: ${LogRedaction.fingerprint(path.toString)}")
+      case Success(true) =>
+        logInfo(s"Checkpoint directory cleared: $reference")
+      case Success(false) =>
+        logWarning(s"Checkpoint directory deletion failed: $reference")
       case Failure(e) =>
         logError(
-          s"Directory deletion failed with ${LogRedaction.exceptionName(e)}",
+          s"Checkpoint directory deletion failed: $reference (${LogRedaction.exceptionName(e)})",
           LogRedaction.sanitizedThrowable(e))
     }
   }
@@ -389,3 +385,5 @@ object MaterializationManager extends Logging {
     }
   }
 }
+
+object MaterializationManager extends MaterializationManager(registerCleanupHook = true)

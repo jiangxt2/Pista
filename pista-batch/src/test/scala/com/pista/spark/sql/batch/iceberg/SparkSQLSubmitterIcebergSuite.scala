@@ -52,6 +52,34 @@ class SparkSQLSubmitterIcebergSuite extends AnyFunSuite with BeforeAndAfterAll {
       dir.delete()
     }
 
+  test("a configured pipeline delivers projected rows to an existing Iceberg table") {
+    val target = table("pipeline_output")
+    val session = spark.newSession()
+    spark.conf.getAll.filter { case (key, _) => key.startsWith("spark.sql.catalog.local") }
+      .foreach { case (key, value) => session.conf.set(key, value) }
+    val settings = Map(
+      "spark.pista.pipeline.enabled" -> "true",
+      "spark.pista.pipeline.input.table" -> "pipeline_iceberg_source",
+      "spark.pista.pipeline.output.table" -> target,
+      "spark.pista.pipeline.output.columns" -> "id")
+    val outputMode = "spark.pista.output.mode"
+    try {
+      session.sql(s"CREATE TABLE $target (id INT) USING iceberg")
+      session.sql("CREATE TEMP VIEW pipeline_iceberg_source AS SELECT 2 AS id, 'ignored' AS extra")
+      settings.foreach { case (key, value) => session.conf.set(key, value) }
+
+      SparkSQLSubmitter.submitConfiguredJob(session)
+      SparkSQLSubmitter.submitConfiguredJob(session)
+      assert(session.read.table(target).collect().map(_.getInt(0)).toSeq == Seq(2, 2))
+
+      session.conf.set(outputMode, "overwrite")
+      SparkSQLSubmitter.submitConfiguredJob(session)
+      assert(session.read.table(target).collect().map(_.getInt(0)).toSeq == Seq(2))
+    } finally {
+      session.sql(s"DROP TABLE IF EXISTS $target")
+    }
+  }
+
   test("SparkSQLSubmitter executes native Iceberg CTAS") {
     val target = table("native_ctas")
     try {
