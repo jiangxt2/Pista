@@ -89,8 +89,9 @@ values for provider options. Engine settings use the existing Pista key suffixes
 `output.clickhouse.host` maps to `spark.pista.clickhouse.host`. Dotted keys such as
 `machine.count` are literal settings within the engine mapping.
 
-Explicit Pista settings override YAML per key, then the usual defaults apply. An override of one
-option preserves unrelated options from the YAML. The effective input and output selectors must
+Pista settings already present in the Spark session take precedence over YAML values for the same
+key. Pista defaults apply when neither source supplies a value. An override of one option preserves
+unrelated options from the YAML. The effective input and output selectors must
 satisfy the same validation as a Spark configuration-only pipeline. Driver, executor and Catalog
 settings remain Spark submission settings. Supply credentials through your deployment's credential
 configuration and keep secrets out of distributable files.
