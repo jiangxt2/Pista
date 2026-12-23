@@ -183,6 +183,7 @@ class ConfigSuite extends AnyFunSuite with BeforeAndAfterAll {
     assert(keys.size == keys.distinct.size)
     assert(keys.filter(_.startsWith("spark.pista.pipeline.")).toSet == Set(
       "spark.pista.pipeline.enabled",
+      "spark.pista.pipeline.config",
       "spark.pista.pipeline.input.table",
       "spark.pista.pipeline.input.format",
       "spark.pista.pipeline.input.path",

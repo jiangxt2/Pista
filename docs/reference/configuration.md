@@ -44,6 +44,58 @@ spark.pista.output.path=./active-customer-ids
 
 `spark.pista.sqlFile_` selects the SQL file. Template parameters use `spark.pista.params.<name>`. A corresponding `.type` key enables typed Spark parameters.
 
+## Pipeline YAML
+
+Set `spark.pista.pipeline.config` to a `.yaml` or `.yml` file to submit one batch pipeline.
+The file selection enables pipeline mode. An explicit `spark.pista.pipeline.enabled=false` is an error with a YAML file.
+
+```yaml
+input:
+  sqlFile: job.sql
+output:
+  format: parquet
+  path: ./active-customers
+  mode: overwrite
+  columns: [customer_id]
+params:
+  min_id: {value: 100, type: int}
+```
+
+The final query in `job.sql` can reference `:min_id` using the existing Spark SQL parameter syntax.
+Distribute both files to Spark and reference their basenames.
+
+```bash
+spark-submit --class com.pista.spark.sql.batch.SparkSQLSubmitter \
+  --files pipeline.yaml,job.sql \
+  --conf spark.pista.pipeline.config=pipeline.yaml \
+  --conf spark.pista.params.min_id=200 \
+  pista-assembly/target/pista-2.7.0-SNAPSHOT.jar
+```
+
+For each file reference Pista first checks for a readable driver-local file, then tries the
+Spark-localized copy when the reference is a plain filename. A relative SQL path resolves from
+the driver's working directory. Use distinct file basenames and verify file localization with your
+cluster manager.
+
+| Section | Fields |
+| --- | --- |
+| `input` | One of `sqlFile`, `table` or `format`. With `format`, use `path`, `schema` and `options` as needed. `filter`, `columns` and `materializePath` use the batch pipeline semantics above. |
+| `transformation` | `processors` configures and enables the existing processor chain in list order. |
+| `output` | `table` for an existing V2 table, or `format` and `path` for a writer. Also accepts `mode`, `partitionBy`, `columns`, `options` and engine settings under `clickhouse` or `doris`. |
+| `params` | Named scalar values or mappings with `value` and optional `type`. Existing FreeMarker and typed SQL parameter rules apply. |
+
+Use non-empty YAML sequences for column, partition and processor lists. Use mappings of scalar
+values for provider options. Engine settings use the existing Pista key suffixes, for example
+`output.clickhouse.host` maps to `spark.pista.clickhouse.host`. Dotted keys such as
+`machine.count` are literal settings within the engine mapping.
+
+Pista settings already present in the Spark session take precedence over YAML values for the same
+key. Pista defaults apply when neither source supplies a value. An override of one option preserves
+unrelated options from the YAML. The effective input and output selectors must
+satisfy the same validation as a Spark configuration-only pipeline. Driver, executor and Catalog
+settings remain Spark submission settings. Supply credentials through your deployment's credential
+configuration and keep secrets out of distributable files.
+
 ## Output
 
 In pipeline mode, `spark.pista.pipeline.output.columns` selects columns after the processor chain.

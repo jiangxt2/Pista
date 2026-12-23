@@ -28,6 +28,12 @@ private[sql] object CoreConf {
     .booleanConf
     .createWithDefault(false)
 
+  val PIPELINE_CONFIG: OptionalConfigEntry[String] = PistaConfigBuilder("pipeline.config")
+    .doc("Batch pipeline YAML file, read from the driver or localized by Spark.")
+    .version("2.7.0")
+    .stringConf
+    .createOptional
+
   object Pipeline {
     private def entry(key: String, description: String): ConfigBuilder =
       PistaConfigBuilder(s"pipeline.$key").doc(description).version("2.7.0")
@@ -169,7 +175,7 @@ private[sql] object CoreConf {
   // ==================== Aggregation ====================
 
   val entries: Seq[ConfigEntry[_]] = Seq(
-    SQL_FILE, PIPELINE_ENABLED, LOG_LEVEL, PARAMETERIZED_ENABLED,
+    SQL_FILE, PIPELINE_ENABLED, PIPELINE_CONFIG, LOG_LEVEL, PARAMETERIZED_ENABLED,
     OUTPUT_PATH, OUTPUT_FORMAT, OUTPUT_MODE, OUTPUT_PARTITION_BY,
     PROCESSOR_ENABLED, PROCESSOR_CLASSES,
     ERROR_POLICY, SQL_ERROR_POLICY, PROCESSOR_ERROR_POLICY, OUTPUT_ERROR_POLICY, CHECKPOINT_ERROR_POLICY

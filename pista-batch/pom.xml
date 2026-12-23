@@ -15,6 +15,11 @@
 
     <dependencies>
         <dependency>
+            <groupId>org.yaml</groupId>
+            <artifactId>snakeyaml</artifactId>
+            <version>2.6</version>
+        </dependency>
+        <dependency>
             <groupId>com.pista</groupId>
             <artifactId>pista-test-common</artifactId>
             <version>${project.version}</version>

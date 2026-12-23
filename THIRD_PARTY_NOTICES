@@ -52,7 +52,7 @@ Runtime and optional dependencies
 =================================
 
 Pista uses Apache Spark, Scala, ClickHouse JDBC, the Doris Spark connector,
-Apache Iceberg, Lance, FreeMarker, AWS SDK, and
+Apache Iceberg, Lance, FreeMarker, SnakeYAML (Apache License 2.0), AWS SDK, and
 their transitive dependencies. Dependencies are not relicensed by Pista.
 The source POM files, generated SBOMs, and dependency-provided META-INF notices
 identify the exact versions and terms for a release candidate.

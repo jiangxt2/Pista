@@ -88,6 +88,12 @@
                 <version>3.5.1</version>
                 <configuration>
                     <createDependencyReducedPom>false</createDependencyReducedPom>
+                    <relocations>
+                        <relocation>
+                            <pattern>org.yaml.snakeyaml</pattern>
+                            <shadedPattern>com.pista.shaded.snakeyaml</shadedPattern>
+                        </relocation>
+                    </relocations>
                     <filters>
                         <filter>
                             <artifact>*:*</artifact>
@@ -100,6 +106,13 @@
                                 <exclude>META-INF/versions/*/module-info.class</exclude>
                                 <exclude>google/protobuf/*.proto</exclude>
                                 <exclude>META-INF/maven/**</exclude>
+                            </excludes>
+                        </filter>
+                        <filter>
+                            <artifact>org.yaml:snakeyaml</artifact>
+                            <excludes>
+                                <!-- Shade relocates the base classes, not versioned entry paths. -->
+                                <exclude>META-INF/versions/**</exclude>
                             </excludes>
                         </filter>
                     </filters>
