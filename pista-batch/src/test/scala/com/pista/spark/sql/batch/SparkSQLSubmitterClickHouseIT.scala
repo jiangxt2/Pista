@@ -1,29 +1,24 @@
 package com.pista.spark.sql.batch
 
-import com.pista.spark.sql.test.container.ContainerSuite
+import com.pista.spark.sql.test.container.{ContainerSuite, PistaClickHouseContainer}
 import com.pista.spark.sql.test.util.TestDataGenerator
 
 class SparkSQLSubmitterClickHouseIT extends BatchSubmitterIT {
+  private val query = "SELECT id, value FROM VALUES (1, 'one'), (2, 'two') AS input(id, value)"
+
+  test("SparkSQLSubmitter outputs ClickHouse in a Spark 3.5.8 container") {
+    val clickhouse = ContainerSuite.clickhouse
+    val table = createTable(clickhouse)
+    submit(query, outputOptions(clickhouse, table))
+    assert(clickhouse.queryLong(s"SELECT count() FROM pista_test.$table") == 2L)
+  }
+
   test("packaged pipelines write to ClickHouse and read it directly with a filter and projection") {
     val clickhouse = ContainerSuite.clickhouse
-    val table = TestDataGenerator.uniqueName("it_submit_ck").toLowerCase
-    clickhouse.executeOnEntry(
-      s"""CREATE TABLE pista_test.$table ON CLUSTER ck_cluster
-         |(id Int32, value String)
-         |ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/$table', '{replica}')
-         |ORDER BY id""".stripMargin)
+    val table = createTable(clickhouse)
     submit(
-      "SELECT 3 AS id, 'ignored' AS value; SELECT id, value FROM VALUES (1, 'one'), (2, 'two') AS input(id, value)",
-      Map(
-        "spark.pista.pipeline.enabled" -> "true",
-        "spark.pista.output.format" -> "clickhouse",
-        "spark.pista.output.path" -> s"pista_test.$table",
-        "spark.pista.output.mode" -> "append",
-        "spark.pista.clickhouse.machine.count" -> "1",
-        "spark.pista.clickhouse.host" -> clickhouse.internalNodeHost(0),
-        "spark.pista.clickhouse.port" -> "8123",
-        "spark.pista.output.options.clickhouse.username" -> clickhouse.username,
-        "spark.pista.output.options.clickhouse.password" -> clickhouse.userPassword))
+      s"SELECT 3 AS id, 'ignored' AS value; $query",
+      outputOptions(clickhouse, table) + ("spark.pista.pipeline.enabled" -> "true"))
     assert(clickhouse.queryLong(s"SELECT count() FROM pista_test.$table") == 2L)
 
     val result = submitSourceResult(Map(
@@ -41,4 +36,25 @@ class SparkSQLSubmitterClickHouseIT extends BatchSubmitterIT {
     assert(result.getStdout.split("\n").map(_.replaceAll("\\s", ""))
       .filter(_.startsWith("|")).toSeq == Seq("|value|", "|two|"))
   }
+
+  private def createTable(clickhouse: PistaClickHouseContainer): String = {
+    val table = TestDataGenerator.uniqueName("it_submit_ck").toLowerCase
+    clickhouse.executeOnEntry(
+      s"""CREATE TABLE pista_test.$table ON CLUSTER ck_cluster
+         |(id Int32, value String)
+         |ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/$table', '{replica}')
+         |ORDER BY id""".stripMargin)
+    table
+  }
+
+  private def outputOptions(clickhouse: PistaClickHouseContainer, table: String): Map[String, String] =
+    Map(
+      "spark.pista.output.format" -> "clickhouse",
+      "spark.pista.output.path" -> s"pista_test.$table",
+      "spark.pista.output.mode" -> "append",
+      "spark.pista.clickhouse.machine.count" -> "1",
+      "spark.pista.clickhouse.host" -> clickhouse.internalNodeHost(0),
+      "spark.pista.clickhouse.port" -> "8123",
+      "spark.pista.output.options.clickhouse.username" -> clickhouse.username,
+      "spark.pista.output.options.clickhouse.password" -> clickhouse.userPassword)
 }

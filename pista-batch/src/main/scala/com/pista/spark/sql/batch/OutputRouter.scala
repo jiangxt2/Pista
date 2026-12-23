@@ -29,13 +29,13 @@ object OutputRouter extends Logging {
   private[batch] def validateFileOutput(config: OutputConfig): Unit = {
     if (sparkNativeFormats.contains(config.format.toLowerCase(Locale.ROOT)) &&
         !WriterRegistry.isSupported(config.format)) {
-      requiredFilePath(config)
+      requiredFilePath(config.path.filter(_.trim.nonEmpty))
       ()
     }
   }
 
-  private def requiredFilePath(config: OutputConfig): String =
-    config.path.filter(_.trim.nonEmpty).getOrElse {
+  private def requiredFilePath(path: Option[String]): String =
+    path.getOrElse {
       throw PistaErrors.writerValidationError("Output path is required when using Spark DataFrameWriter")
     }
 
@@ -70,7 +70,7 @@ object OutputRouter extends Logging {
         val truncate = config.options.get("truncate").exists(_.toBoolean)
         result.show(numRows, truncate)
       case fmt if sparkNativeFormats.contains(fmt) =>
-        val path = requiredFilePath(config)
+        val path = requiredFilePath(config.path)
         var writer = result.write.format(fmt).mode(config.mode)
         if (config.partitionBy.nonEmpty) writer = writer.partitionBy(config.partitionBy: _*)
         if (config.options.nonEmpty)     writer = writer.options(config.options)
