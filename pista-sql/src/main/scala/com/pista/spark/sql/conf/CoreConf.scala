@@ -22,6 +22,39 @@ private[sql] object CoreConf {
     .stringConf
     .createOptional
 
+  val PIPELINE_ENABLED: ConfigEntryWithDefault[Boolean] = PistaConfigBuilder("pipeline.enabled")
+    .doc("Enable a batch DataFrame pipeline with SQL or data source input.")
+    .version("2.7.0")
+    .booleanConf
+    .createWithDefault(false)
+
+  object Pipeline {
+    private def entry(key: String, description: String): ConfigBuilder =
+      PistaConfigBuilder(s"pipeline.$key").doc(description).version("2.7.0")
+
+    val inputTable = entry("input.table", "Spark Catalog input table.").stringConf.createOptional
+    val inputFormat = entry("input.format", "Spark data source format or Pista reader name.")
+      .stringConf.createOptional
+    val inputPath = entry("input.path", "Input path or Pista reader target.").stringConf.createOptional
+    val inputSchema = entry("input.schema", "Optional data source schema in Spark SQL DDL.")
+      .stringConf.createOptional
+    val inputFilter = entry("input.filter", "Spark SQL filter evaluated before input projection.")
+      .stringConf.createOptional
+    val inputColumns = entry("input.columns", "Comma-separated input columns in projection order.")
+      .stringSeqConf.createWithDefault(Seq.empty)
+    val outputColumns = entry("output.columns", "Comma-separated columns delivered after transformation.")
+      .stringSeqConf.createWithDefault(Seq.empty)
+    val outputTable = entry("output.table", "Existing Spark DataSource V2 table to write.")
+      .stringConf.createOptional
+    val materializePath = entry("materialize.path", "Base path for optional input materialization.")
+      .stringConf.createOptional
+    val inputOptionsPrefix = s"${PREFIX}pipeline.input.options."
+
+    val entries: Seq[ConfigEntry[_]] =
+      Seq(inputTable, inputFormat, inputPath, inputSchema, inputFilter, inputColumns,
+        outputColumns, outputTable, materializePath)
+  }
+
   // ==================== Parameterized Query Configuration ====================
 
   /** Relative prefix for extracting Pista SQL parameters. */
@@ -136,9 +169,9 @@ private[sql] object CoreConf {
   // ==================== Aggregation ====================
 
   val entries: Seq[ConfigEntry[_]] = Seq(
-    SQL_FILE, LOG_LEVEL, PARAMETERIZED_ENABLED,
+    SQL_FILE, PIPELINE_ENABLED, LOG_LEVEL, PARAMETERIZED_ENABLED,
     OUTPUT_PATH, OUTPUT_FORMAT, OUTPUT_MODE, OUTPUT_PARTITION_BY,
     PROCESSOR_ENABLED, PROCESSOR_CLASSES,
     ERROR_POLICY, SQL_ERROR_POLICY, PROCESSOR_ERROR_POLICY, OUTPUT_ERROR_POLICY, CHECKPOINT_ERROR_POLICY
-  )
+  ) ++ Pipeline.entries
 }

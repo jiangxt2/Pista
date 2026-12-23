@@ -24,13 +24,22 @@ object SparkSQLSubmitter extends Logging {
     .enableHiveSupport
     .getOrCreate
 
-  def main(args: Array[String]): Unit = {
-    val ctx = SQLExecutionContext.init(sparkSession)
+  def main(args: Array[String]): Unit = submitConfiguredJob(sparkSession)
 
-    val sqlFilePath = ctx.conf.get(SubmitterConf.SQL_FILE).getOrElse {
-      throw PistaErrors.missingRequiredConfigError(SubmitterConf.SQL_FILE.key)
+  private[batch] def submitConfiguredJob(spark: SparkSession): Unit = {
+    val ctx = SQLExecutionContext.init(spark)
+
+    if (ctx.conf.get(SubmitterConf.PIPELINE_ENABLED)) {
+      val spec = PipelineJobSpec.fromConf(ctx.conf)
+      val sql = spec.input match {
+        case PipelineJobSpec.SqlFile(path) => Some(readSQLFile(path, ctx))
+        case _ => None
+      }
+      SQLStatementExecutor.executePipeline(ctx, spec, sql)
+    } else {
+      val path = ctx.conf.require(SubmitterConf.SQL_FILE)
+      SQLStatementExecutor.execute(ctx.spark, readSQLFile(path, ctx), ctx.typedArgs, ctx.conf)
     }
-    submitSQLFile(sqlFilePath, ctx)
   }
 
   /** Public API: Independent entry scenario, initialize complete context */
@@ -74,10 +83,9 @@ object SparkSQLSubmitter extends Logging {
     path.nonEmpty && path != "." && path != ".." &&
       !path.contains('/') && !path.contains('\\')
 
-  private def submitSQLFile(sqlFilePath: String, ctx: SQLExecutionContext): Unit = {
+  private def readSQLFile(sqlFilePath: String, ctx: SQLExecutionContext): String = {
     val resolvedPath = resolveSQLFilePath(sqlFilePath)
     val sqlContent = SQLTemplateEngine.readSQLFile(resolvedPath)
-    val processedSQL = SQLTemplateEngine.processSQLTemplate(sqlContent, ctx.freemarkerParams)
-    SQLStatementExecutor.execute(sparkSession, processedSQL, ctx.typedArgs, ctx.conf)
+    SQLTemplateEngine.processSQLTemplate(sqlContent, ctx.freemarkerParams)
   }
 }

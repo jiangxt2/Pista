@@ -1,11 +1,17 @@
 package com.pista.spark.sql.execution.checkpoint
 
+import org.apache.hadoop.fs.{Path, RawLocalFileSystem}
+import org.apache.logging.log4j.{Level, LogManager}
+import org.apache.logging.log4j.core.{LogEvent, Logger}
+import org.apache.logging.log4j.core.appender.AbstractAppender
+import org.apache.logging.log4j.core.config.Property
 import org.apache.spark.sql.SparkSession
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.io.File
 import java.util.UUID
+import scala.collection.mutable.ArrayBuffer
 
 /**
  * Checkpoint subsystem testing
@@ -183,6 +189,46 @@ class CheckpointSuite extends AnyFunSuite with BeforeAndAfterAll {
   }
 
   // ==================== MaterializationManager Integration Test ====================
+
+  test("cleanup reports an undeleted checkpoint directory without logging its path") {
+    val manager = new MaterializationManager(registerCleanupHook = false)
+    val base = new File(checkpointBase, "private-materialization-path")
+    val messages = ArrayBuffer.empty[String]
+    val appender = new AbstractAppender("checkpoint-cleanup", null, null, true, Property.EMPTY_ARRAY) {
+      override def append(event: LogEvent): Unit = messages += event.getMessage.getFormattedMessage
+    }
+    val logger = LogManager.getLogger(classOf[MaterializationManager]).asInstanceOf[Logger]
+    val level = logger.getLevel
+    val conf = spark.sparkContext.hadoopConfiguration
+    val implementationKey = "fs.file.impl"
+    val disableCacheKey = "fs.file.impl.disable.cache"
+    val original = Seq(implementationKey, disableCacheKey).map(key => key -> Option(conf.getRaw(key)))
+
+    appender.start()
+    logger.setLevel(Level.INFO)
+    logger.addAppender(appender)
+    try {
+      manager.initialize(spark, base.toURI.toString)
+      conf.setClass(implementationKey, classOf[NonDeletingCheckpointFileSystem], classOf[RawLocalFileSystem])
+      conf.setBoolean(disableCacheKey, true)
+      manager.cleanup()
+
+      assert(base.list().nonEmpty)
+      assert(messages.exists(_.contains("Checkpoint directory deletion failed")))
+      assert(!messages.exists(_.contains("Checkpoint directory cleared")))
+      assert(!messages.exists(_.contains(base.getName)))
+    } finally {
+      original.foreach {
+        case (key, Some(value)) => conf.set(key, value)
+        case (key, None) => conf.unset(key)
+      }
+      logger.removeAppender(appender)
+      logger.setLevel(level)
+      appender.stop()
+      manager.cleanup()
+      deleteDirectory(base)
+    }
+  }
 
   test("MaterializationManager Not Initialized When getCheckpointCount Should Return 0") {
     // Ensure clean state
@@ -382,4 +428,8 @@ class CheckpointSuite extends AnyFunSuite with BeforeAndAfterAll {
 
     MaterializationManager.cleanup()
   }
+}
+
+class NonDeletingCheckpointFileSystem extends RawLocalFileSystem {
+  override def delete(path: Path, recursive: Boolean): Boolean = false
 }

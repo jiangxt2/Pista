@@ -1,16 +1,21 @@
 package com.pista.spark.sql.batch
 
-import com.pista.spark.errors.PistaErrors
+import com.pista.spark.errors.{PistaErrors, PistaExecutionException}
 import com.pista.spark.sql.conf.{ConfigReader, SubmitterConf}
 import com.pista.spark.sql.errors.ErrorPolicyResolver
 import com.pista.spark.sql.execution.ExecutionReport
+import com.pista.spark.sql.execution.checkpoint.MaterializationManager
 import com.pista.spark.sql.execution.processor.{ProcessContext, ProcessorManager}
 import com.pista.spark.sql.metrics.processor.DataQualityMetricsProcessor
 import com.pista.spark.util.{LogRedaction, SQLTemplateEngine}
 import org.apache.spark.internal.Logging
-import org.apache.spark.sql.{DataFrame, SparkSession}
-import org.apache.spark.sql.execution.command.DataWritingCommand
+import org.apache.spark.sql.{DataFrame, Dataset, Encoders, Row, SparkSession}
+import org.apache.spark.sql.catalyst.analysis.NameParameterizedQuery
 import org.apache.spark.sql.catalyst.plans.logical.{Command, V2WriteCommand}
+import org.apache.spark.sql.execution.CommandExecutionMode
+import org.apache.spark.sql.execution.command.DataWritingCommand
+import org.apache.spark.sql.functions.lit
+import org.apache.spark.sql.internal.SQLConf
 
 /**
  * Executes split SQL statements with query classification, processors, output routing, error
@@ -24,8 +29,55 @@ object SQLStatementExecutor extends Logging {
   private final class ContinuedOutputFailure(error: Throwable)
     extends RuntimeException(LogRedaction.exceptionName(error))
 
-  def execute(spark: SparkSession, processedSQL: String, typedArgs: Map[String, Any], conf: ConfigReader): Unit = {
-    val outputConfig = OutputRouter.extractOutputConfig(conf)
+  def execute(spark: SparkSession, processedSQL: String, typedArgs: Map[String, Any], conf: ConfigReader): Unit =
+    executeSteps(spark, SQLTemplateEngine.splitStatements(processedSQL), conf,
+      (sql, _) => spark.sql(sql, typedArgs), None, identity[DataFrame])
+
+  private[batch] def executePipeline(
+      ctx: SQLExecutionContext,
+      spec: PipelineJobSpec,
+      processedSQL: Option[String]): Unit = {
+    val (steps, read) = processedSQL match {
+      case Some(sql) =>
+        val statements = SQLTemplateEngine.splitStatements(sql)
+        if (statements.isEmpty) throw PistaErrors.pipelineFinalQueryRequiredError()
+        statements -> { (text: String, last: Boolean) =>
+          if (last) readFinalQuery(ctx.spark, text, ctx.typedArgs)
+          else ctx.spark.sql(text, ctx.typedArgs)
+        }
+      case None =>
+        Array("pipeline data source input") ->
+          { (_: String, _: Boolean) => PipelineJobSpec.read(ctx.spark, spec.input) }
+    }
+
+    spec.materializePath match {
+      case None =>
+        executeSteps(ctx.spark, steps, ctx.conf, read, Some(spec), spec.prepareInput)
+      case Some(basePath) =>
+        val manager = new MaterializationManager(registerCleanupHook = false)
+        val prepare = (df: DataFrame) => {
+          val prepared = spec.prepareInput(df)
+          manager.initialize(ctx.spark, basePath)
+          manager.checkpoint(prepared).dataFrame
+        }
+        try executeSteps(ctx.spark, steps, ctx.conf, read, Some(spec), prepare)
+        finally manager.cleanup()
+    }
+  }
+
+  private def executeSteps(
+      spark: SparkSession,
+      steps: Array[String],
+      conf: ConfigReader,
+      read: (String, Boolean) => DataFrame,
+      pipeline: Option[PipelineJobSpec],
+      prepare: DataFrame => DataFrame): Unit = {
+    val write: DataFrame => Unit = pipeline match {
+      case Some(spec) => spec.write
+      case None =>
+        val output = OutputRouter.extractOutputConfig(conf)
+        df => OutputRouter.write(df, output)
+    }
 
     // Initialize error strategy and execution report
     val policyResolver = new ErrorPolicyResolver(spark)
@@ -51,9 +103,7 @@ object SQLStatementExecutor extends Logging {
     } else processors
     val allProcessors = metricsProcessors ++ dedupedProcessors
 
-    val sqlStatements = SQLTemplateEngine.splitStatements(processedSQL).zipWithIndex
-
-    for ((sqlContent, index) <- sqlStatements) {
+    for ((sqlContent, index) <- steps.iterator.zipWithIndex) {
       val startTime = System.currentTimeMillis()
       val previousJobDescription =
         spark.sparkContext.getLocalProperty(SparkJobDescriptionKey)
@@ -70,15 +120,14 @@ object SQLStatementExecutor extends Logging {
       /* SQL execution phase: exception strategy proceeds to sqlPolicy */
       val sqlOk = try {
         logInfo(
-          s"Execute SQL [${index + 1}/${sqlStatements.length}], fingerprint=$sqlFingerprint")
+          s"Execute statement [${index + 1}/${steps.length}], fingerprint=$sqlFingerprint")
 
-        def executeSql() =
-          if (typedArgs.nonEmpty) spark.sql(sqlContent, typedArgs)
-          else spark.sql(sqlContent)
+        val finalQuery = pipeline.isDefined && index == steps.length - 1
+        var result = read(sqlContent, finalQuery)
+        val query = finalQuery || isSelectQuery(result)
 
-        var result = executeSql()
-
-        if (isSelectQuery(result)) {
+        if (query && (pipeline.isEmpty || finalQuery)) {
+          result = prepare(result)
           // Create a separate context for each SQL, isolating postActionCallbacks and sqlName.
           val context = ProcessContext(
             sparkSession = spark,
@@ -91,7 +140,7 @@ object SQLStatementExecutor extends Logging {
 
           // outputPolicy handles it: set actionTriggered=true only upon successful write.
           try {
-            OutputRouter.write(result, outputConfig)
+            write(result)
             actionTriggered = true
           } catch {
             case e: Exception =>
@@ -108,7 +157,7 @@ object SQLStatementExecutor extends Logging {
               }
               // actionTriggered set to false, callback not executed
           }
-        } else {
+        } else if (!query) {
           // INSERT/DDL: Do not pass through the Processor pipeline
           // INSERT metrics are collected by the observation path; DDL has no rows to validate.
           val rows = result.collect()
@@ -130,13 +179,18 @@ object SQLStatementExecutor extends Logging {
         case e: Throwable =>
           val duration = System.currentTimeMillis() - startTime
           report.addFailure(index + 1, sqlContent, e, duration)
+          val safeError = e match {
+            case error: PistaExecutionException
+                if error.getErrorClass == "PISTA_PIPELINE_FINAL_QUERY_REQUIRED" => error
+            case _ => LogRedaction.sanitizedThrowable(e)
+          }
           logError(
             s"SQL [${index + 1}] failed with ${LogRedaction.exceptionName(e)}",
-            LogRedaction.sanitizedThrowable(e))
+            safeError)
 
           if (sqlPolicy.shouldFailFast) {
             logError("Error policy is fail-fast, stopping execution")
-            throw LogRedaction.sanitizedThrowable(e)
+            throw safeError
           } else {
             logWarning(s"Error policy is continue-on-error, skipping failed SQL and continuing")
             false
@@ -183,6 +237,26 @@ object SQLStatementExecutor extends Logging {
     } else {
       logInfo(s"All ${report.totalCount} SQL statements executed successfully")
     }
+  }
+
+  private def readFinalQuery(
+      spark: SparkSession,
+      sql: String,
+      typedArgs: Map[String, Any]): DataFrame = {
+    val session = spark.sessionState
+    val parsed = SQLConf.withExistingConf(session.conf)(session.sqlParser.parsePlan(sql))
+    val bound = if (typedArgs.isEmpty) parsed
+    else NameParameterizedQuery(parsed, typedArgs.map { case (name, value) => name -> lit(value).expr })
+
+    // SparkSession.sql eagerly runs commands. Analyze without executing them before creating a Dataset.
+    val plan = session.executePlan(bound, CommandExecutionMode.SKIP).analyzed
+    val commands = plan.collectWithSubqueries {
+      case _: Command | _: DataWritingCommand | _: V2WriteCommand => ()
+    }
+    if (commands.nonEmpty || plan.output.isEmpty)
+      throw PistaErrors.pipelineFinalQueryRequiredError()
+
+    new Dataset[Row](spark, plan, Encoders.row(plan.schema))
   }
 
   // ========== Determine Query Type ==========

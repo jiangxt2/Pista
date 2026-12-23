@@ -23,7 +23,7 @@ run_requested_shard() {
       ;;
     iceberg)
       packages="$iceberg_packages"
-      expected_tests=5
+      expected_tests=6
       profile=""
       ;;
     support)

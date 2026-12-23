@@ -37,10 +37,16 @@ abstract class BatchSubmitterIT extends BaseIT {
     val file = Files.createTempFile("pista-it-submit-", ".sql")
     ContainerSuite.registerPath(file)
     Files.write(file, sql.getBytes(StandardCharsets.UTF_8))
-    val params = new util.HashMap[String, String]()
+    sparkSubmit(Some(file.toString), conf)
+  }
+
+  protected def submitSourceResult(conf: Map[String, String]): Container.ExecResult =
+    sparkSubmit(None, conf)
+
+  private def sparkSubmit(sqlFile: Option[String], conf: Map[String, String]): Container.ExecResult = {
     val submitterConf = new util.HashMap[String, String]()
     conf.foreach { case (key, value) => submitterConf.put(key, value) }
-    sparkRuntime.submitResult(file.toString, params, submitterConf)
+    sparkRuntime.submitResult(sqlFile, new util.HashMap[String, String](), submitterConf)
   }
 
   protected lazy val submitterJarPath = {

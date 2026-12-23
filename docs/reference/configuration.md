@@ -17,9 +17,40 @@ Pista configuration is defined by typed entries in the JVM source. Source defini
 
 ## SQL input
 
+The batch submitter accepts `spark.pista.pipeline.enabled`, which defaults to `false`.
+Pipeline mode accepts exactly one input. Use `spark.pista.sqlFile_` for a SQL file,
+`spark.pista.pipeline.input.table` for a Catalog table, or
+`spark.pista.pipeline.input.format` for a Spark data source or a registered Pista reader.
+A format can use `spark.pista.pipeline.input.path`, a DDL schema in `spark.pista.pipeline.input.schema`,
+and source options under `spark.pista.pipeline.input.options.*`.
+
+The pipeline evaluates `spark.pista.pipeline.input.filter` before selecting
+`spark.pista.pipeline.input.columns`. Column lists contain comma-separated literal names in
+the desired order. Reader-specific metadata and transport probes can occur while creating the input.
+Set `spark.pista.pipeline.materialize.path` to materialize the prepared input before processors run.
+Pista cleans up its per-job materialization directory when the pipeline exits and logs cleanup failures.
+
+For example, to deliver the `customer_id` column from active rows in a Catalog table to Parquet,
+pass the following values as Spark configuration when submitting the Pista batch JAR.
+
+```properties
+spark.pista.pipeline.enabled=true
+spark.pista.pipeline.input.table=warehouse.sales.customers
+spark.pista.pipeline.input.filter=active = true
+spark.pista.pipeline.output.columns=customer_id
+spark.pista.output.format=parquet
+spark.pista.output.path=./active-customer-ids
+```
+
 `spark.pista.sqlFile_` selects the SQL file. Template parameters use `spark.pista.params.<name>`. A corresponding `.type` key enables typed Spark parameters.
 
 ## Output
+
+In pipeline mode, `spark.pista.pipeline.output.columns` selects columns after the processor chain.
+The same batch Writer options and mode apply to routed outputs. To write to an existing Spark
+DataSource V2 table such as Iceberg, set `spark.pista.pipeline.output.table` instead of the format,
+path, and partition options. Table output defaults to `append`. An explicit `overwrite` replaces
+all table rows through the Catalog writer. The table supplies the schema and partitioning.
 
 ```text
 spark.pista.output.format=parquet

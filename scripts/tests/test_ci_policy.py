@@ -509,7 +509,7 @@ def test_domain_it_isolated_shards_cover_every_infrastructure_family() -> None:
             "com.pista.spark.sql.doris.meta,com.pista.spark.sql.connector.doris",
             31,
         ),
-        "iceberg": ("com.pista.spark.sql.batch.iceberg", 5),
+        "iceberg": ("com.pista.spark.sql.batch.iceberg", 6),
         "support": (
             "com.pista.spark.sql.test.util,com.pista.spark.sql.batch,"
             "com.pista.spark.sql.test.container",
@@ -527,7 +527,7 @@ def test_domain_it_isolated_shards_cover_every_infrastructure_family() -> None:
     assert "set -- clickhouse doris iceberg support" in script
     assert 'run_requested_shard "$shard"' in script
     assert "Unknown Domain IT shard" in script
-    assert sum(count for _, count in expected_shards.values()) == 51
+    assert sum(count for _, count in expected_shards.values()) == 52
 
     for name in ("ci.yml", "nightly.yml", "release-candidate.yml"):
         workflow = (project_root / ".github/workflows" / name).read_text(

@@ -64,6 +64,9 @@ object PistaErrors {
         "failedStatements" -> failedStatements.toString,
         "totalStatements" -> totalStatements.toString))
 
+  def pipelineFinalQueryRequiredError(): PistaExecutionException =
+    new PistaExecutionException("PISTA_PIPELINE_FINAL_QUERY_REQUIRED", Map.empty)
+
   // ==================== Writer Error ====================
 
   def writerNotFoundError(
