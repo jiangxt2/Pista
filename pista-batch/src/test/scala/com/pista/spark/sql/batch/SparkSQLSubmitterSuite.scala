@@ -96,6 +96,75 @@ class SparkSQLSubmitterSuite extends AnyFunSuite with BeforeAndAfterAll {
     }
   }
 
+  test("localized YAML and SQL files reuse typed parameters and honor explicit overrides") {
+    withConfiguredJob(None, pipeline = true) { (spark, output) =>
+      val temp = new File(output).toPath.getParent
+      val script = Files.createTempFile(temp, "pipeline-", ".sql")
+      val yaml = Files.createTempFile(temp, "pipeline-", ".yml")
+      Files.write(script, "SELECT 99 AS id; SELECT :offset + 1 AS id".getBytes(StandardCharsets.UTF_8))
+      Files.write(yaml,
+        s"""input:
+           |  sqlFile: ${script.getFileName}
+           |output:
+           |  format: parquet
+           |  path: "${temp.resolve("unused")}"
+           |  columns: [id]
+           |params:
+           |  offset: {value: 2, type: int}
+           |""".stripMargin.getBytes(StandardCharsets.UTF_8))
+      spark.sparkContext.addFile(script.toString)
+      spark.sparkContext.addFile(yaml.toString)
+      spark.conf.unset("spark.pista.pipeline.enabled")
+      spark.conf.set("spark.pista.pipeline.config", yaml.getFileName.toString)
+      spark.conf.set("spark.pista.params.offset", "4")
+
+      SparkSQLSubmitter.submitConfiguredJob(spark)
+
+      assert(spark.read.parquet(output).collect().map(_.getInt(0)).toSeq == Seq(5))
+      assert(!Files.exists(temp.resolve("unused")))
+      assert(spark.conf.getOption("spark.pista.sqlFile_").isEmpty)
+      assert(spark.conf.getOption("spark.pista.params.offset.type").isEmpty)
+      assert(spark.conf.get("spark.pista.params.offset") == "4")
+    }
+  }
+
+  test("YAML input can read Parquet and project filtered rows") {
+    withConfiguredJob(None, pipeline = true) { (spark, output) =>
+      val temp = new File(output).toPath.getParent
+      val input = temp.resolve("source")
+      val yaml = temp.resolve("pipeline.yaml")
+      spark.sql("SELECT * FROM VALUES (1, 'one'), (2, 'two') AS source(id, value)")
+        .write.parquet(input.toString)
+      Files.write(yaml,
+        s"""input:
+           |  format: parquet
+           |  path: "$input"
+           |  filter: id = 2
+           |  columns: [value]
+           |""".stripMargin.getBytes(StandardCharsets.UTF_8))
+      spark.conf.set("spark.pista.pipeline.config", yaml.toString)
+
+      SparkSQLSubmitter.submitConfiguredJob(spark)
+
+      assert(spark.read.parquet(output).collect().map(_.getString(0)).toSeq == Seq("two"))
+    }
+  }
+
+  test("conflicting input selectors fail before SQL and release YAML defaults") {
+    withConfiguredJob(Some("CREATE TEMP VIEW yaml_side_effect AS SELECT 1; SELECT 1"), pipeline = true) {
+      (spark, output) =>
+        val yaml = new File(output).toPath.resolveSibling("pipeline.yaml")
+        Files.write(yaml, "input: {table: existing_table}\n".getBytes(StandardCharsets.UTF_8))
+        spark.conf.set("spark.pista.pipeline.config", yaml.toString)
+
+        val error = intercept[PistaConfigException](SparkSQLSubmitter.submitConfiguredJob(spark))
+
+        assert(error.getMessage.contains("exactly one"))
+        assert(!spark.catalog.tableExists("yaml_side_effect"))
+        assert(spark.conf.getOption("spark.pista.pipeline.input.table").isEmpty)
+    }
+  }
+
   test("a pipeline rejects a final INSERT or DDL before it changes Spark state") {
     val prefix = "CREATE TEMP VIEW pipeline_destination AS SELECT 1 AS id;"
     Seq(

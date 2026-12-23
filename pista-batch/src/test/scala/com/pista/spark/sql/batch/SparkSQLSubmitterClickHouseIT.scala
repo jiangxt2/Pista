@@ -3,6 +3,10 @@ package com.pista.spark.sql.batch
 import com.pista.spark.sql.test.container.{ContainerSuite, PistaClickHouseContainer}
 import com.pista.spark.sql.test.util.TestDataGenerator
 
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util
+
 class SparkSQLSubmitterClickHouseIT extends BatchSubmitterIT {
   private val query = "SELECT id, value FROM VALUES (1, 'one'), (2, 'two') AS input(id, value)"
 
@@ -35,6 +39,35 @@ class SparkSQLSubmitterClickHouseIT extends BatchSubmitterIT {
     assert(result.getExitCode == 0, result.getStderr)
     assert(result.getStdout.split("\n").map(_.replaceAll("\\s", ""))
       .filter(_.startsWith("|")).toSeq == Seq("|value|", "|two|"))
+  }
+
+  test("packaged YAML pipelines localize both files and deliver the final query to ClickHouse") {
+    val clickhouse = ContainerSuite.clickhouse
+    val table = createTable(clickhouse)
+    val script = Files.createTempFile("pista-it-yaml-", ".sql")
+    val yaml = Files.createTempFile("pista-it-yaml-", ".yaml")
+    ContainerSuite.registerPath(script)
+    ContainerSuite.registerPath(yaml)
+    Files.write(script, s"SELECT 3 AS id, 'ignored' AS value; $query".getBytes(StandardCharsets.UTF_8))
+    Files.write(yaml,
+      s"""input: {sqlFile: ${script.getFileName}}
+         |output:
+         |  format: clickhouse
+         |  path: pista_test.$table
+         |  mode: append
+         |  clickhouse: {host: ${clickhouse.internalNodeHost(0)}, port: 8123}
+         |""".stripMargin.getBytes(StandardCharsets.UTF_8))
+    val conf = new util.HashMap[String, String]()
+    conf.put("spark.pista.pipeline.config", yaml.getFileName.toString)
+    conf.put("spark.pista.output.options.clickhouse.username", clickhouse.username)
+    conf.put("spark.pista.output.options.clickhouse.password", clickhouse.userPassword)
+
+    val result = sparkRuntime.submitResult(None, util.Collections.emptyMap[String, String](),
+      conf, Seq(yaml, script))
+
+    assert(result.getExitCode == 0, result.getStderr)
+    assert(clickhouse.queryLong(s"SELECT count() FROM pista_test.$table") == 2L)
+    assert(clickhouse.queryLong(s"SELECT sum(id) FROM pista_test.$table") == 3L)
   }
 
   private def createTable(clickhouse: PistaClickHouseContainer): String = {

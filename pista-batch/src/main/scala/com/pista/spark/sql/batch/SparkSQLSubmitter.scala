@@ -1,7 +1,7 @@
 package com.pista.spark.sql.batch
 
 import com.pista.spark.errors.PistaErrors
-import com.pista.spark.sql.conf.SubmitterConf
+import com.pista.spark.sql.conf.{ConfigReader, SubmitterConf}
 import com.pista.spark.util.SQLTemplateEngine
 import org.apache.spark.SparkFiles
 import org.apache.spark.internal.Logging
@@ -27,9 +27,31 @@ object SparkSQLSubmitter extends Logging {
   def main(args: Array[String]): Unit = submitConfiguredJob(sparkSession)
 
   private[batch] def submitConfiguredJob(spark: SparkSession): Unit = {
+    val conf = ConfigReader(spark)
+    conf.get(SubmitterConf.PIPELINE_CONFIG) match {
+      case None => executeConfiguredJob(spark)
+      case Some(path) =>
+        if (conf.contains(SubmitterConf.PIPELINE_ENABLED) && !conf.get(SubmitterConf.PIPELINE_ENABLED))
+          throw PipelineYaml.invalid("requires pipeline.enabled to be true or unset")
+        val file = resolveJobFile(path).getOrElse(
+          throw PipelineYaml.invalid("a readable local or Spark-distributed YAML file"))
+        val defaults = PipelineYaml.read(file).filterNot { case (key, _) =>
+          conf.getOption(key).isDefined
+        }
+        // Connectors and processors also read Pista settings from the job's Spark session.
+        try {
+          defaults.foreach { case (key, value) => spark.conf.set(key, value) }
+          executeConfiguredJob(spark, yamlPipeline = true)
+        } finally {
+          defaults.keys.foreach(spark.conf.unset)
+        }
+    }
+  }
+
+  private def executeConfiguredJob(spark: SparkSession, yamlPipeline: Boolean = false): Unit = {
     val ctx = SQLExecutionContext.init(spark)
 
-    if (ctx.conf.get(SubmitterConf.PIPELINE_ENABLED)) {
+    if (yamlPipeline || ctx.conf.get(SubmitterConf.PIPELINE_ENABLED)) {
       val spec = PipelineJobSpec.fromConf(ctx.conf)
       val sql = spec.input match {
         case PipelineJobSpec.SqlFile(path) => Some(readSQLFile(path, ctx))
@@ -64,18 +86,22 @@ object SparkSQLSubmitter extends Logging {
     SQLStatementExecutor.execute(spark, processedSQL, typedArgs, ctx.conf)
   }
 
-  private[batch] def resolveSQLFilePath(sqlFilePath: String): String = {
-    val configuredFile = new File(sqlFilePath)
+  private[batch] def resolveSQLFilePath(sqlFilePath: String): String =
+    resolveJobFile(sqlFilePath).map(_.getPath)
+      .getOrElse(throw PistaErrors.invalidSqlFileError(sqlFilePath))
+
+  private def resolveJobFile(path: String): Option[File] = {
+    val configuredFile = new File(path)
     if (configuredFile.isFile && configuredFile.canRead) {
-      configuredFile.getPath
-    } else if (isDistributedFileName(sqlFilePath)) {
-      val distributedFile = new File(SparkFiles.get(sqlFilePath))
+      Some(configuredFile)
+    } else if (isDistributedFileName(path)) {
+      val distributedFile = new File(SparkFiles.get(path)).getAbsoluteFile
       if (distributedFile.isFile && distributedFile.canRead)
-        distributedFile.getAbsolutePath
+        Some(distributedFile)
       else
-        throw PistaErrors.invalidSqlFileError(sqlFilePath)
+        None
     } else {
-      throw PistaErrors.invalidSqlFileError(sqlFilePath)
+      None
     }
   }
 

@@ -64,7 +64,8 @@ final class PistaSparkContainer(network: org.testcontainers.containers.Network,
 
   def submitResult(sqlFile: Option[String],
                    params: util.Map[String, String],
-                   submitterConf: util.Map[String, String]): Container.ExecResult = {
+                   submitterConf: util.Map[String, String],
+                   files: Seq[java.nio.file.Path] = Seq.empty): Container.ExecResult = {
     val assembly = sys.props.get("pista.it.submitter.jar").filter(_.trim.nonEmpty).getOrElse(
       throw new IllegalStateException("pista.it.submitter.jar is required for Submitter IT"))
     val jarPath = Paths.get(assembly)
@@ -87,13 +88,19 @@ final class PistaSparkContainer(network: org.testcontainers.containers.Network,
       sparkSubmit,
       "--class", "com.pista.spark.sql.batch.SparkSQLSubmitter",
       "--master", "local[*]")
-    sqlFile.foreach { file =>
+    val distributed = sqlFile.toSeq.map { file =>
       val path = Paths.get(file)
       require(java.nio.file.Files.isRegularFile(path), s"SQL file does not exist: $file")
       // Make the copy of the temporary host file readable to the Spark user.
       copyFileToContainer(MountableFile.forHostPath(path, 420), "/opt/pista-it/query.sql")
-      args ++= Seq("--files", "/opt/pista-it/query.sql", "--conf", "spark.pista.sqlFile_=query.sql")
+      args ++= Seq("--conf", "spark.pista.sqlFile_=query.sql")
+      "/opt/pista-it/query.sql"
+    } ++ files.map { path =>
+      val destination = s"/opt/pista-it/${path.getFileName}"
+      copyFileToContainer(MountableFile.forHostPath(path, 420), destination)
+      destination
     }
+    if (distributed.nonEmpty) args ++= Seq("--files", distributed.mkString(","))
     icebergJar.foreach { _ =>
       args += "--jars"
       args += "/opt/pista-it/iceberg-runtime.jar"
