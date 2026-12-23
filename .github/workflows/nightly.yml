@@ -21,6 +21,8 @@ jobs:
   full-validation:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    env:
+      PISTA_JVM_REPORT: pista-it-jvm-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
@@ -41,11 +43,10 @@ jobs:
           ruff format --check scripts
           ruff check scripts
           python3 -m pytest scripts/tests -q
-      - run: ./mvnw -B test
+      - run: scripts/run_domain_it.sh jvm
       - run: |
           ./mvnw -B package -DskipTests
           python3 -B scripts/check_assembly.py
-          scripts/generate_sbom.sh
       - run: scripts/prepare_hosted_runner.sh
       - run: scripts/run_domain_it.sh
       - run: scripts/run_domain_it.sh submitter

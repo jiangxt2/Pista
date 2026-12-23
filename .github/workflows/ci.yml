@@ -13,7 +13,7 @@ on:
         type: choice
         required: true
         default: all
-        options: [all, clickhouse, doris, iceberg, support, submitter]
+        options: [all, clickhouse, doris, iceberg, support, submitter, submitter-spark, submitter-clickhouse, submitter-doris]
 
 permissions:
   contents: read
@@ -39,6 +39,9 @@ jobs:
       domain_all: ${{ steps.classify.outputs.domain_all }}
       domain_it: ${{ steps.classify.outputs.domain_it }}
       submitter: ${{ steps.classify.outputs.submitter }}
+      submitter_spark: ${{ steps.classify.outputs.submitter_spark }}
+      submitter_clickhouse: ${{ steps.classify.outputs.submitter_clickhouse }}
+      submitter_doris: ${{ steps.classify.outputs.submitter_doris }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,7 +76,7 @@ jobs:
           fail=0
           commits=$(git log --format='%H' "$BASE_SHA..$HEAD_SHA")
           for commit in $commits; do
-            if ! git log -1 --format='%B' "$commit" | grep -qE '^Signed-off-by: [^<]+ <[^>]+>$'; then
+            if ! git log -1 --format='%B' "$commit" | grep -E '^Signed-off-by: [^<]+ <[^>]+>$' >/dev/null; then
               echo "Commit $commit is missing Signed-off-by"
               fail=1
             fi
@@ -84,58 +87,42 @@ jobs:
           fi
           echo "All commits have Signed-off-by"
 
-  content-safety:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.12"
-      - run: python3 -B scripts/check_public_content.py
-
-  language-and-docs:
+  static-checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.12"
-      - run: python3 -B scripts/check_language.py
-      - run: python3 -B scripts/check_public_content.py
-      - run: python3 -B scripts/check_markdown.py
-
-  license-and-notice:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.12"
-      - run: python3 -B scripts/check_public_license.py
-
-  policy-tests:
-    needs: changes-and-policy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - if: needs.changes-and-policy.outputs.policy == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: needs.changes-and-policy.outputs.policy == 'true'
+      - id: python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
-      - if: needs.changes-and-policy.outputs.policy == 'true'
-        run: python -m pip install --disable-pip-version-check --no-input pytest==9.1.1 ruff==0.14.14
-      - if: needs.changes-and-policy.outputs.policy == 'true'
-        run: |
+      - name: Public content
+        run: python3 -B scripts/check_public_content.py
+      - name: Language
+        if: ${{ !cancelled() && steps.python.outcome == 'success' }}
+        run: python3 -B scripts/check_language.py
+      - name: Markdown
+        if: ${{ !cancelled() && steps.python.outcome == 'success' }}
+        run: python3 -B scripts/check_markdown.py
+      - name: License and notice
+        if: ${{ !cancelled() && steps.python.outcome == 'success' }}
+        run: python3 -B scripts/check_public_license.py
+
+  policy-tests:
+    needs: changes-and-policy
+    if: needs.changes-and-policy.outputs.policy == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check --no-input pytest==9.1.1 ruff==0.14.14
+      - run: |
           ruff format --check scripts
           ruff check scripts
           python -m pytest scripts/tests -q
-      - if: needs.changes-and-policy.outputs.policy != 'true'
-        run: echo "Policy validation is not required for this change."
 
   vulnerability-scan:
     uses: ./.github/workflows/osv-scan.yml
@@ -144,53 +131,60 @@ jobs:
 
   jvm-quality:
     needs: changes-and-policy
+    if: needs.changes-and-policy.outputs.jvm == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - if: needs.changes-and-policy.outputs.jvm == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: needs.changes-and-policy.outputs.jvm == 'true'
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: corretto
           java-version: "17.0.18.9.1"
           cache: maven
-      - if: needs.changes-and-policy.outputs.jvm == 'true'
-        run: ./mvnw -B test
-      - if: needs.changes-and-policy.outputs.jvm != 'true'
-        run: echo "JVM validation is not required for this change."
-      - if: failure() && needs.changes-and-policy.outputs.jvm == 'true'
+      - env:
+          SELECTION: ${{ inputs.selection }}
+        run: |
+          if [[ "$SELECTION" == iceberg ]]; then
+            scripts/run_domain_it.sh iceberg
+          else
+            scripts/run_domain_it.sh jvm
+          fi
+      - if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: jvm-test-reports
-          path: "**/target/surefire-reports/**"
+          path: "**/target/pista-it-*/**"
           if-no-files-found: ignore
 
   assembly-contract:
     needs: changes-and-policy
+    if: needs.changes-and-policy.outputs.assembly == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - if: needs.changes-and-policy.outputs.assembly == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - if: needs.changes-and-policy.outputs.assembly == 'true'
-        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: corretto
           java-version: "17.0.18.9.1"
           cache: maven
-      - if: needs.changes-and-policy.outputs.assembly == 'true'
+      - env:
+          SUBMITTER: ${{ needs.changes-and-policy.outputs.submitter }}
         run: |
-          ./mvnw -B package -DskipTests
+          args=(-B package -DskipTests)
+          if [[ "$SUBMITTER" == true ]]; then
+            args+=(-Pci-discovery -Dpista.test.report.directory=pista-it-jvm-assembly)
+          fi
+          ./mvnw "${args[@]}"
           python3 -B scripts/check_assembly.py
-      - if: needs.changes-and-policy.outputs.assembly == 'true'
+      - if: needs.changes-and-policy.outputs.submitter == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: pista-assembly
-          path: pista-assembly/target/pista-*.jar
+          path: |
+            pista-assembly/target/pista-*.jar
+            **/target/pista-it-jvm-assembly/discovered.tsv
           if-no-files-found: error
-      - if: needs.changes-and-policy.outputs.assembly != 'true'
-        run: echo "Assembly validation is not required for this change."
 
   clickhouse-it:
     needs: changes-and-policy
@@ -238,29 +232,6 @@ jobs:
             **/target/surefire-reports/pista-it/**
           if-no-files-found: warn
 
-  iceberg-it:
-    needs: changes-and-policy
-    if: needs.changes-and-policy.outputs.iceberg == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
-        with:
-          distribution: corretto
-          java-version: "17.0.18.9.1"
-          cache: maven
-      - run: scripts/prepare_hosted_runner.sh
-      - run: scripts/run_domain_it.sh iceberg
-      - if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: iceberg-it-reports
-          path: |
-            **/target/pista-it-*/**
-            **/target/surefire-reports/pista-it/**
-          if-no-files-found: warn
-
   support-it:
     needs: changes-and-policy
     if: needs.changes-and-policy.outputs.support == 'true'
@@ -286,48 +257,33 @@ jobs:
 
   submitter-it:
     needs: [changes-and-policy, assembly-contract]
-    if: needs.changes-and-policy.outputs.submitter == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78
-        with:
-          distribution: corretto
-          java-version: "17.0.18.9.1"
-          cache: maven
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: pista-assembly
-          path: pista-assembly/target
-      - run: scripts/prepare_hosted_runner.sh
-      - run: scripts/run_domain_it.sh submitter
-      - if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: submitter-it-reports
-          path: |
-            **/target/pista-it-*/**
-            **/target/surefire-reports/pista-it/**
-          if-no-files-found: warn
+    if: needs.changes-and-policy.outputs.submitter_spark == 'true' || needs.changes-and-policy.outputs.submitter_clickhouse == 'true'
+    uses: ./.github/workflows/submitter-it.yml
+    with:
+      shard: ${{ needs.changes-and-policy.outputs.submitter_spark == 'true' && (needs.changes-and-policy.outputs.submitter_clickhouse == 'true' && 'submitter-standard' || 'submitter-spark') || 'submitter-clickhouse' }}
+
+  submitter-doris-it:
+    needs: [changes-and-policy, assembly-contract]
+    if: needs.changes-and-policy.outputs.submitter_doris == 'true'
+    uses: ./.github/workflows/submitter-it.yml
+    with:
+      shard: submitter-doris
 
   core-gate:
     name: core-gate
     if: always()
     needs:
       - changes-and-policy
-      - content-safety
-      - language-and-docs
-      - license-and-notice
+      - static-checks
       - policy-tests
       - vulnerability-scan
       - jvm-quality
       - assembly-contract
       - clickhouse-it
       - doris-it
-      - iceberg-it
       - support-it
       - submitter-it
+      - submitter-doris-it
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

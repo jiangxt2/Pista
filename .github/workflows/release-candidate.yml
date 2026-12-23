@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 240
     environment: release-candidate
     env:
+      PISTA_JVM_REPORT: pista-it-jvm-${{ github.run_id }}-${{ github.run_attempt }}
       RELEASE_VERSION: ${{ inputs.version }}
       SOURCE_COMMIT: ${{ inputs.expected_commit }}
     outputs:
@@ -51,7 +52,7 @@ jobs:
           ruff format --check scripts
           ruff check scripts
           python3 -m pytest scripts/tests -q
-      - run: ./mvnw -B test
+      - run: scripts/run_domain_it.sh jvm
       - run: |
           ./mvnw -B package -DskipTests -Dpista.source.revision="$SOURCE_COMMIT"
           python3 -B scripts/check_assembly.py

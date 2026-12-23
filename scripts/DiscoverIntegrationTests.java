@@ -18,6 +18,10 @@ import org.scalatest.tools.SuiteDiscoveryHelper$;
 public class DiscoverIntegrationTests {
   private static final String DOCKER = "com.pista.DockerIT";
   private static final String SUBMITTER = "com.pista.SubmitterIT";
+  private static final Map<String, String> SUBMITTER_TARGETS = Map.of(
+      "com.pista.SparkSubmitterIT", "submitter-spark",
+      "com.pista.ClickHouseSubmitterIT", "submitter-clickhouse",
+      "com.pista.DorisSubmitterIT", "submitter-doris");
   private static final String EXTERNAL =
       "com.pista.spark.sql.batch.iceberg.SparkSQLSubmitterIcebergRestIT";
 
@@ -25,8 +29,7 @@ public class DiscoverIntegrationTests {
     return Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8));
   }
 
-  private static String owner(String suite, boolean docker, boolean submitter) {
-    if (submitter) return "submitter";
+  private static String owner(String suite, boolean docker) {
     String pkg = suite.contains(".") ? suite.substring(0, suite.lastIndexOf('.')) : "";
     if (!docker && pkg.equals("com.pista.spark.sql.batch.iceberg")) return "iceberg";
     if (!docker) return "";
@@ -50,13 +53,20 @@ public class DiscoverIntegrationTests {
       scala.Option<scala.collection.immutable.Set<String>> tags = suite.tags().get(name);
       boolean docker = tags.isDefined() && tags.get().contains(DOCKER);
       boolean submitter = tags.isDefined() && tags.get().contains(SUBMITTER);
-      String shard = owner(selectedClass, docker, submitter);
+      String shard = submitter ? "" : owner(selectedClass, docker);
       Set<String> actual = new HashSet<>();
+      for (Map.Entry<String, String> target : SUBMITTER_TARGETS.entrySet()) {
+        if (tags.isDefined() && tags.get().contains(target.getKey())) actual.add(target.getValue());
+      }
+      if (submitter) {
+        if (!docker || actual.size() != 1)
+          throw new IllegalStateException("Expected one Docker Submitter target for " + suite.suiteId() + ": " + name);
+        shard = actual.iterator().next();
+      }
       for (String candidate : List.of("clickhouse", "doris", "support")) {
         if (docker && !submitter && selectors.get(candidate).contains(selectedClass)) actual.add(candidate);
       }
       if (!docker && selectors.get("iceberg").contains(selectedClass)) actual.add("iceberg");
-      if (submitter) actual.add("submitter");
       Set<String> expected = shard.isEmpty() ? Set.of() : Set.of(shard);
       if (!actual.equals(expected))
         throw new IllegalStateException("Selector mismatch for " + suite.suiteId() + ": " + name + " expected=" + expected + " actual=" + actual);

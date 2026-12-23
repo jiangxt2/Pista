@@ -1,9 +1,12 @@
 package com.pista.spark.sql.batch
 
+import com.pista.spark.sql.test.DorisSubmitterIT
+
 import com.pista.spark.sql.test.container.{ContainerSuite, PistaDorisContainer}
 import com.pista.spark.sql.test.util.TestDataGenerator
 
 class SparkSQLSubmitterDorisIT extends BatchSubmitterIT {
+  override protected def submitterTarget = DorisSubmitterIT
   private val query = "SELECT id, value FROM VALUES (1, 'one'), (2, 'two') AS input(id, value)"
 
   test("SparkSQLSubmitter within Spark 3.5.8 container Spark 3.5.8 output to container Doris") {

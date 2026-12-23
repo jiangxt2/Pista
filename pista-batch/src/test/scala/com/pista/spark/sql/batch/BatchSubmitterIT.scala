@@ -2,7 +2,7 @@ package com.pista.spark.sql.batch
 
 import com.pista.spark.sql.test.base.BaseIT
 import com.pista.spark.sql.test.container.ContainerSuite
-import com.pista.spark.sql.test.SubmitterIT
+import com.pista.spark.sql.test.{SparkSubmitterIT, SubmitterIT}
 import org.scalactic.source.Position
 import org.scalatest.Tag
 import org.testcontainers.containers.Container
@@ -14,10 +14,11 @@ import java.util
 /** Common host-side setup for Submitter ITs running inside Spark 3.5.8. */
 abstract class BatchSubmitterIT extends BaseIT {
   protected lazy val sparkRuntime = ContainerSuite.spark
+  protected def submitterTarget: Tag = SparkSubmitterIT
 
   override def test(testName: String, testTags: Tag*)(testFun: => Any)
                   (implicit pos: Position): Unit =
-    super.test(testName, (testTags :+ SubmitterIT): _*)(testFun)(pos)
+    super.test(testName, (testTags ++ Seq(SubmitterIT, submitterTarget)): _*)(testFun)(pos)
 
   override def beforeAll(): Unit = {
     submitterJarPath

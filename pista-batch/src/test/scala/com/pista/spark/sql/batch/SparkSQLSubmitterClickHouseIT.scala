@@ -1,5 +1,7 @@
 package com.pista.spark.sql.batch
 
+import com.pista.spark.sql.test.ClickHouseSubmitterIT
+
 import com.pista.spark.sql.test.container.{ContainerSuite, PistaClickHouseContainer}
 import com.pista.spark.sql.test.util.TestDataGenerator
 
@@ -8,6 +10,7 @@ import java.nio.file.Files
 import java.util
 
 class SparkSQLSubmitterClickHouseIT extends BatchSubmitterIT {
+  override protected def submitterTarget = ClickHouseSubmitterIT
   private val query = "SELECT id, value FROM VALUES (1, 'one'), (2, 'two') AS input(id, value)"
 
   test("SparkSQLSubmitter outputs ClickHouse in a Spark 3.5.8 container") {

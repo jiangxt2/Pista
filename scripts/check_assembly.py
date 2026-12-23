@@ -88,6 +88,7 @@ DEPENDENCY_COMPLIANCE = {
     "META-INF/NOTICE",
     "META-INF/DEPENDENCIES",
 }
+FUNCTION_MANIFEST = "META-INF/pista/functions-v1.json"
 
 
 def find_jar(root: Path) -> Path:
@@ -108,7 +109,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path.cwd())
     args = parser.parse_args()
-    jar = find_jar(args.root.resolve())
+    root = args.root.resolve()
+    jar = find_jar(root)
     findings: list[str] = []
     with zipfile.ZipFile(jar) as archive:
         names = archive.namelist()
@@ -138,12 +140,21 @@ def main() -> int:
                 findings.append(f"duplicate-service-provider: {service}")
             for provider in sorted(expected_providers - set(providers)):
                 findings.append(f"missing-service-provider: {service}: {provider}")
+            for provider in sorted(set(providers) - expected_providers):
+                findings.append(f"unexpected-service-provider: {service}: {provider}")
+        generated_manifest = root / "pista-catalyst/target/classes" / FUNCTION_MANIFEST
+        if not generated_manifest.is_file():
+            findings.append("missing-generated-function-manifest")
+        elif FUNCTION_MANIFEST not in names:
+            findings.append("missing-packaged-function-manifest")
+        elif archive.read(FUNCTION_MANIFEST) != generated_manifest.read_bytes():
+            findings.append("packaged-function-manifest-mismatch")
         for compliance in sorted(DEPENDENCY_COMPLIANCE - set(names)):
             findings.append(f"missing-compliance-entry: {compliance}")
         for entry, source in PROJECT_COMPLIANCE.items():
             if entry not in names:
                 findings.append(f"missing-project-compliance-entry: {entry}")
-            elif archive.read(entry) != (args.root.resolve() / source).read_bytes():
+            elif archive.read(entry) != (root / source).read_bytes():
                 findings.append(f"project-compliance-content-mismatch: {entry}")
         for name in names:
             if name.endswith("/"):
