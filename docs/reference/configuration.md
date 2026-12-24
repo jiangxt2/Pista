@@ -113,6 +113,17 @@ spark.pista.output.partitionBy=partition_date
 
 Custom target settings use `spark.pista.output.options.<key>`. Never store real credentials in tracked configuration.
 
+### Iceberg write results
+
+From a JVM application, call `SparkSQLSubmitter.submitIcebergPipeline(spark)` with the configured
+Spark session. It accepts the same pipeline settings or YAML for Append and whole-table Overwrite
+on an existing Iceberg catalog table. The result contains the qualified table, a write ID, and an
+optional 64-bit `snapshotId` for Iceberg time travel while the snapshot is retained.
+
+Pista reserves `snapshot-property.pista.run_id` for this entry point. If the write completes and
+the snapshot cannot be identified, the result's `snapshot` contains a lookup diagnostic. Use the
+write ID to investigate the completed write before considering a retry.
+
 ## Doris overwrite and metadata
 
 `spark.pista.output.mode=overwrite` and `spark.pista.doris.overwrite=true` both select Doris atomic replacement through the Spark connector, including small datasets and `force.jdbc=true` requests. Configure the Doris connector destination with `spark.pista.doris.fenodes`, `spark.pista.doris.database`, and `spark.pista.doris.table`. For overwrite, `spark.pista.output.path` must name that same table; an unqualified table name is resolved within the configured Doris database. Conflicting targets are rejected before metadata registration or Doris preparation. A non-empty `spark.pista.doris.partition.dateValue` selects partition replacement; an empty value selects whole-table replacement. Set these options on the DataFrame's SparkSession before writing, or supply them at submission.
