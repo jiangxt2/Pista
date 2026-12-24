@@ -1,0 +1,28 @@
+name: Set up Java for Maven builds
+description: Set up Corretto and restore the Maven build cache without saving it
+
+outputs:
+  cache-hit:
+    description: Whether the exact Maven build cache was restored
+    value: ${{ steps.maven.outputs.cache-hit }}
+  cache-key:
+    description: The exact key used to restore or save the Maven build cache
+    value: ${{ steps.maven.outputs.cache-primary-key }}
+
+runs:
+  using: composite
+  steps:
+    - id: java
+      uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      with:
+        distribution: corretto
+        java-version: "17.0.18.9.1"
+    - id: maven
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: |
+          ~/.m2/repository
+          ~/.m2/wrapper/dists
+        key: pista-maven-build-v1-${{ runner.os }}-${{ runner.arch }}-corretto-${{ steps.java.outputs.version }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
+        restore-keys: |
+          pista-maven-build-v1-${{ runner.os }}-${{ runner.arch }}-corretto-${{ steps.java.outputs.version }}-

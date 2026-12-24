@@ -15,7 +15,10 @@ import pytest
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 WORKFLOW_DIR = SCRIPTS_DIR.parent / ".github/workflows"
+BUILD_JAVA_ACTION = WORKFLOW_DIR.parent / "actions/setup-build-java/action.yml"
 OFFICIAL_ACTION_PINS = {
+    "actions/cache/restore": "668228422ae6a00e4ad889ee87cd7109ec5666a7",
+    "actions/cache/save": "668228422ae6a00e4ad889ee87cd7109ec5666a7",
     "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
     "actions/download-artifact": "3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
     "actions/setup-java": "77dd5b2ce225ea11469928ac317850245a74ae78",
@@ -504,7 +507,8 @@ def test_vulnerability_scan_callers_use_local_workflow() -> None:
 
 def test_workflows_pin_current_official_actions() -> None:
     workflows = "\n".join(
-        path.read_text(encoding="utf-8") for path in WORKFLOW_DIR.glob("*.yml")
+        path.read_text(encoding="utf-8")
+        for path in (*WORKFLOW_DIR.glob("*.yml"), BUILD_JAVA_ACTION)
     )
     for action, commit in OFFICIAL_ACTION_PINS.items():
         marker = f"uses: {action}@"
@@ -811,15 +815,74 @@ def test_ci_toolchains_use_pinned_java_and_maven_wrapper() -> None:
         "ci.yml",
         "nightly.yml",
         "release-candidate.yml",
+        "submitter-it.yml",
         "osv-scan.yml",
     ):
         workflow = (WORKFLOW_DIR / workflow_name).read_text()
-        assert 'java-version: "17.0.18.9.1"' in workflow
+        java_setup = (
+            workflow
+            if workflow_name == "osv-scan.yml"
+            else BUILD_JAVA_ACTION.read_text()
+        )
+        assert 'java-version: "17.0.18.9.1"' in java_setup
         assert not re.search(r"(?<![\w./])mvn -B", workflow)
     for script_name in ("run_domain_it.sh", "generate_sbom.sh"):
         script = (SCRIPTS_DIR / script_name).read_text()
         assert "./mvnw" in script
         assert not re.search(r"(?<![\w./])mvn (?:-B|\")", script)
+
+
+def test_maven_build_cache_is_restored_by_consumers_and_saved_by_nightly() -> None:
+    action = BUILD_JAVA_ACTION.read_text(encoding="utf-8")
+    assert "uses: actions/cache/restore@" in action
+    assert "cache: maven" not in action
+    assert "actions/cache/save@" not in action
+    prefix = "pista-maven-build-v1-${{ runner.os }}-${{ runner.arch }}-corretto-${{ steps.java.outputs.version }}-"
+    assert f"key: {prefix}${{{{ hashFiles(" in action
+    assert f"restore-keys: |\n          {prefix}\n" in action
+    assert "hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties')" in action
+    for workflow_name in ("ci.yml", "release-candidate.yml", "submitter-it.yml"):
+        workflow = (WORKFLOW_DIR / workflow_name).read_text(encoding="utf-8")
+        assert "uses: ./.github/actions/setup-build-java" in workflow
+        assert "cache: maven" not in workflow
+        assert "actions/cache/save@" not in workflow
+
+    nightly = (WORKFLOW_DIR / "nightly.yml").read_text(encoding="utf-8")
+    save = nightly.split("- name: Save Maven build cache", 1)[1]
+    assert "actions/cache/save@" in save
+    assert "github.event.repository.default_branch" in save
+    assert "steps.build-java.outputs.cache-hit != 'true'" in save
+    assert "key: ${{ steps.build-java.outputs.cache-key }}" in save
+    for path in ("~/.m2/repository", "~/.m2/wrapper/dists"):
+        assert path in action and path in save
+    assert (
+        nightly.index("scripts/run_domain_it.sh jvm")
+        < nightly.index("scripts/check_assembly.py")
+        < nightly.index("- name: Save Maven build cache")
+    )
+
+    scanner = (WORKFLOW_DIR / "osv-scan.yml").read_text(encoding="utf-8")
+    assert "cache: maven" in scanner
+    assert "setup-build-java" not in scanner
+
+
+def test_build_java_action_change_routes_all_consumers() -> None:
+    result = classify_changes.classify_paths(
+        [".github/actions/setup-build-java/action.yml"]
+    )
+    assert result["policy"]
+    assert all(
+        result[name]
+        for name in (
+            "jvm",
+            "assembly",
+            "clickhouse",
+            "doris",
+            "iceberg",
+            "support",
+            "submitter",
+        )
+    )
 
 
 def test_only_exact_apache_wrapper_scripts_may_have_asf_header(

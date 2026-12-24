@@ -66,7 +66,7 @@ DOMAINS = {
     ),
 }
 
-POLICY_PREFIXES = (".github/workflows/", "scripts/")
+POLICY_PREFIXES = (".github/workflows/", ".github/actions/", "scripts/")
 TARGET_DOMAINS = ("clickhouse", "doris", "iceberg")
 SUBMITTER_TARGETS = ("spark", "clickhouse", "doris")
 SUBMITTER_SUITES = {
@@ -129,6 +129,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         "scripts/run_domain_it.sh",
         "scripts/DiscoverIntegrationTests.java",
         "scripts/verify_it_reports.py",
+        ".github/actions/setup-build-java/",
         ".github/workflows/ci.yml",
     )
     safe_nonruntime = (
