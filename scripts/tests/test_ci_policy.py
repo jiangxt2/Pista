@@ -5,13 +5,20 @@ from __future__ import annotations
 import importlib
 import json
 import re
+import subprocess
 import sys
+import zipfile
 from pathlib import Path
+
+import pytest
 
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 WORKFLOW_DIR = SCRIPTS_DIR.parent / ".github/workflows"
+BUILD_JAVA_ACTION = WORKFLOW_DIR.parent / "actions/setup-build-java/action.yml"
 OFFICIAL_ACTION_PINS = {
+    "actions/cache/restore": "668228422ae6a00e4ad889ee87cd7109ec5666a7",
+    "actions/cache/save": "668228422ae6a00e4ad889ee87cd7109ec5666a7",
     "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
     "actions/download-artifact": "3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
     "actions/setup-java": "77dd5b2ce225ea11469928ac317850245a74ae78",
@@ -27,6 +34,7 @@ check_language = importlib.import_module("check_language")
 check_markdown = importlib.import_module("check_markdown")
 public_license = importlib.import_module("check_public_license")
 sbom_check = importlib.import_module("check_sbom")
+assembly_check = importlib.import_module("check_assembly")
 RUNTIME_VALIDATION_DOMAINS = tuple(
     domain for domain in classify_changes.DOMAINS if domain != "docs"
 )
@@ -70,7 +78,7 @@ def test_connector_classification_routes_only_its_domain_and_assembly() -> None:
         assert not result["connector_all"]
         assert not result["domain_all"]
         assert result["domain_it"]
-        assert result["assembly"]
+        assert result["assembly"] is (expected_domain != "iceberg")
 
 
 def test_shared_test_infrastructure_routes_domain_and_assembly() -> None:
@@ -135,7 +143,7 @@ def test_policy_change_routes_only_policy_validation() -> None:
 def test_policy_output_does_not_route_runtime_validation() -> None:
     workflow = (WORKFLOW_DIR / "ci.yml").read_text(encoding="utf-8")
     changes = workflow.split("  changes-and-policy:", 1)[1].split(
-        "\n  content-safety:", 1
+        "\n  static-checks:", 1
     )[0]
     jvm = workflow.split("  jvm-quality:", 1)[1].split("\n  assembly-contract:", 1)[0]
     assembly = workflow.split("  assembly-contract:", 1)[1].split(
@@ -187,6 +195,7 @@ def test_hosted_runner_preparation_routes_all_dependent_integration_suites() -> 
     assert result["submitter"]
     assert result["assembly"]
     assert not result["jvm"]
+    assert not result["iceberg"]
 
 
 def test_shared_connector_change_routes_all_connector_shards_only() -> None:
@@ -231,6 +240,9 @@ def successful_needs() -> dict[str, dict[str, object]]:
             "iceberg",
             "support",
             "submitter",
+            "submitter_spark",
+            "submitter_clickhouse",
+            "submitter_doris",
         )
     }
     return needs
@@ -238,6 +250,21 @@ def successful_needs() -> dict[str, dict[str, object]]:
 
 def test_required_gate_accepts_success_and_not_required_outputs() -> None:
     assert required_gate.gate_failures(successful_needs()) == {}
+    needs = successful_needs()
+    for job, output in (
+        ("policy-tests", "policy"),
+        ("jvm-quality", "jvm"),
+        ("assembly-contract", "assembly"),
+    ):
+        needs[job]["result"] = "skipped"
+        needs["changes-and-policy"]["outputs"][output] = "false"
+    needs["changes-and-policy"]["outputs"]["iceberg"] = "false"
+    needs["changes-and-policy"]["outputs"]["submitter"] = "false"
+    for target in classify_changes.SUBMITTER_TARGETS:
+        needs["changes-and-policy"]["outputs"][f"submitter_{target}"] = "false"
+    needs["submitter-it"]["result"] = "skipped"
+    needs["submitter-doris-it"]["result"] = "skipped"
+    assert required_gate.gate_failures(needs) == {}
 
 
 def test_required_gate_rejects_failure_cancel_skip_and_missing() -> None:
@@ -252,7 +279,7 @@ def test_required_gate_rejects_failure_cancel_skip_and_missing() -> None:
 
 
 def test_selected_jobs_fail_closed_and_only_explicit_unselected_may_skip() -> None:
-    for shard in ("clickhouse", "doris", "iceberg", "support", "submitter"):
+    for shard in ("clickhouse", "doris", "support"):
         job = f"{shard}-it"
         for result in ("failure", "cancelled", "skipped"):
             needs = successful_needs()
@@ -270,6 +297,30 @@ def test_selected_jobs_fail_closed_and_only_explicit_unselected_may_skip() -> No
     assert required_gate.gate_failures(needs)["classification.assembly"]
     needs["changes-and-policy"]["result"] = "failure"
     assert required_gate.gate_failures(needs)["changes-and-policy"] == "failure"
+
+
+def test_gate_checks_submitter_jobs_independently() -> None:
+    needs = successful_needs()
+    outputs = needs["changes-and-policy"]["outputs"]
+    outputs["submitter_spark"] = outputs["submitter_clickhouse"] = "false"
+    needs["submitter-it"]["result"] = "skipped"
+    assert required_gate.gate_failures(needs) == {}
+    needs["submitter-doris-it"]["result"] = "skipped"
+    assert required_gate.gate_failures(needs) == {"submitter-doris-it": "skipped"}
+    outputs["submitter_spark"] = "true"
+    assert required_gate.gate_failures(needs)["submitter-it"] == "skipped"
+    outputs["submitter"] = "false"
+    assert "classification.submitter" in required_gate.gate_failures(needs)
+
+
+def test_iceberg_requires_jvm_validation() -> None:
+    needs = successful_needs()
+    needs["changes-and-policy"]["outputs"]["jvm"] = "false"
+    needs["jvm-quality"]["result"] = "skipped"
+    assert (
+        required_gate.gate_failures(needs)["classification.jvm"]
+        == "required by Iceberg"
+    )
 
 
 def test_shared_and_unknown_changes_route_all_integration_tests() -> None:
@@ -300,8 +351,52 @@ def test_target_production_and_test_changes_route_submitter_appropriately() -> N
     production = classify_changes.classify_paths([root.format("main")])
     test = classify_changes.classify_paths([root.format("test")])
     assert production["clickhouse"] and production["submitter"]
+    assert production["submitter_clickhouse"]
+    assert not production["submitter_spark"] and not production["submitter_doris"]
     assert test["clickhouse"] and not test["submitter"]
+    assert not test["assembly"]
     assert not test["doris"] and not test["support"]
+
+
+def test_submitter_workflow_change_selects_all_submitter_targets() -> None:
+    result = classify_changes.classify_paths([".github/workflows/submitter-it.yml"])
+    assert result["policy"] and result["assembly"] and result["submitter"]
+    assert all(
+        result[f"submitter_{target}"] for target in classify_changes.SUBMITTER_TARGETS
+    )
+    assert not result["domain_it"]
+
+
+@pytest.mark.parametrize(
+    ("path", "target"),
+    [
+        (
+            "pista-catalyst/src/main/scala/com/pista/spark/sql/catalyst/functions/Example.scala",
+            "spark",
+        ),
+        (
+            f"{classify_changes.BATCH_TEST_PREFIX}SparkSQLSubmitterDorisIT.scala",
+            "doris",
+        ),
+        (
+            f"{classify_changes.BATCH_TEST_PREFIX}SparkSQLSubmitterClickHouseIT.scala",
+            "clickhouse",
+        ),
+        (f"{classify_changes.BATCH_TEST_PREFIX}SparkSQLSubmitterSuite.scala", None),
+    ],
+)
+def test_submitter_selection_uses_changed_suite_or_runtime(
+    path: str, target: str | None
+) -> None:
+    result = classify_changes.classify_paths([path])
+    assert result["jvm"]
+    assert not result["domain_it"]
+    assert result["assembly"] == result["submitter"] == (target is not None)
+    assert {
+        name
+        for name in classify_changes.SUBMITTER_TARGETS
+        if result[f"submitter_{name}"]
+    } == ({target} if target is not None else set())
 
 
 def test_metrics_runtime_and_pom_route_submitter_but_not_database_shards() -> None:
@@ -319,7 +414,7 @@ def test_metrics_runtime_and_pom_route_submitter_but_not_database_shards() -> No
     test_only = classify_changes.classify_paths(
         ["pista-metrics/src/test/scala/com/pista/spark/sql/metrics/MetricsSuite.scala"]
     )
-    assert test_only["jvm"] and test_only["assembly"]
+    assert test_only["jvm"] and not test_only["assembly"]
     assert not test_only["submitter"]
 
 
@@ -351,6 +446,30 @@ def test_manual_shard_selection_is_explicit(monkeypatch, capsys) -> None:
     outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
     assert outputs["doris"] == "true"
     assert outputs["clickhouse"] == outputs["submitter"] == "false"
+    assert outputs["jvm"] == "false"
+    assert outputs["policy"] == "false"
+
+    monkeypatch.setattr(sys, "argv", ["classify_changes.py", "--selection", "iceberg"])
+    assert classify_changes.main() == 0
+    outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert outputs["iceberg"] == outputs["jvm"] == "true"
+    assert outputs["doris"] == outputs["support"] == "false"
+
+    monkeypatch.setattr(sys, "argv", ["classify_changes.py", "--selection", "all"])
+    assert classify_changes.main() == 0
+    outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    assert all(
+        outputs[name] == "true"
+        for name in (
+            "jvm",
+            "assembly",
+            "policy",
+            "clickhouse",
+            "doris",
+            "support",
+            "submitter",
+        )
+    )
 
 
 def test_manual_dispatch_does_not_cancel_automatic_runs() -> None:
@@ -366,6 +485,10 @@ def test_required_gate_checks_out_repository_script() -> None:
         encoding="utf-8"
     )
     gate = workflow.split("  core-gate:", 1)[1]
+    dependencies = gate.split("    needs:\n", 1)[1].split("    runs-on:", 1)[0]
+    assert set(re.findall(r"^      - ([a-z-]+)$", dependencies, re.MULTILINE)) == (
+        required_gate.EXPECTED_JOBS
+    )
 
     assert "actions/checkout@" in gate
     assert gate.index("actions/checkout@") < gate.index(
@@ -374,15 +497,18 @@ def test_required_gate_checks_out_repository_script() -> None:
 
 
 def test_vulnerability_scan_callers_use_local_workflow() -> None:
-    for name in ("ci.yml", "nightly.yml", "release-candidate.yml"):
+    for name in ("nightly.yml", "release-candidate.yml"):
         workflow = (WORKFLOW_DIR / name).read_text(encoding="utf-8")
         assert "uses: ./.github/workflows/osv-scan.yml" in workflow
         assert "osv-scanner-reusable.yml@" not in workflow
+    nightly = (WORKFLOW_DIR / "nightly.yml").read_text(encoding="utf-8")
+    assert "scripts/generate_sbom.sh" not in nightly
 
 
 def test_workflows_pin_current_official_actions() -> None:
     workflows = "\n".join(
-        path.read_text(encoding="utf-8") for path in WORKFLOW_DIR.glob("*.yml")
+        path.read_text(encoding="utf-8")
+        for path in (*WORKFLOW_DIR.glob("*.yml"), BUILD_JAVA_ACTION)
     )
     for action, commit in OFFICIAL_ACTION_PINS.items():
         marker = f"uses: {action}@"
@@ -476,16 +602,16 @@ def test_container_it_prepares_hosted_runner_disk() -> None:
     ):
         assert target in script
 
-    for name in ("ci.yml", "nightly.yml", "release-candidate.yml"):
+    for name in ("nightly.yml", "release-candidate.yml"):
         workflow = (project_root / ".github/workflows" / name).read_text(
             encoding="utf-8"
         )
         preparation = workflow.index("scripts/prepare_hosted_runner.sh")
-        domain_it = workflow.index("scripts/run_domain_it.sh")
+        domain_it = workflow.index("run: scripts/run_domain_it.sh\n")
         assert preparation < domain_it
 
     ci = (project_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    for shard in ("clickhouse", "doris", "iceberg", "support", "submitter"):
+    for shard in ("clickhouse", "doris", "support"):
         job = re.split(
             r"\n  [a-z][\w-]*:", ci.split(f"  {shard}-it:", 1)[1], maxsplit=1
         )[0]
@@ -493,6 +619,75 @@ def test_container_it_prepares_hosted_runner_disk() -> None:
         assert job.index("scripts/prepare_hosted_runner.sh") < job.index(
             "scripts/run_domain_it.sh"
         )
+    submitter = (WORKFLOW_DIR / "submitter-it.yml").read_text(encoding="utf-8")
+    assert submitter.index("scripts/prepare_hosted_runner.sh") < submitter.index(
+        "scripts/run_domain_it.sh"
+    )
+    assert "PISTA_JVM_REPORT: pista-it-jvm-assembly" in submitter
+    assembly = ci.split("  assembly-contract:", 1)[1].split("  clickhouse-it:", 1)[0]
+    assert (
+        "-Pci-discovery -Dpista.test.report.directory=pista-it-jvm-assembly" in assembly
+    )
+    assert "**/target/pista-it-jvm-assembly/discovered.tsv" in assembly
+
+
+@pytest.mark.parametrize(
+    ("initial", "recovered", "hosted", "expected_status", "cleaned"),
+    [
+        (20, 0, True, 0, []),
+        (19, 20, True, 0, ["android"]),
+        (19, 19, True, 1, ["android", "dotnet"]),
+        (19, 20, False, 1, []),
+    ],
+)
+def test_disk_cleanup_only_runs_until_threshold(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    initial: int,
+    recovered: int,
+    hosted: bool,
+    expected_status: int,
+    cleaned: list[str],
+) -> None:
+    disk = tmp_path / "available"
+    calls = tmp_path / "cleaned"
+    disk.write_text(str(initial * 1024**3), encoding="utf-8")
+    monkeypatch.setenv("TEST_DISK", str(disk))
+    monkeypatch.setenv("TEST_CLEANED", str(calls))
+    monkeypatch.setenv("TEST_RECOVERED", str(recovered * 1024**3))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv(
+        "RUNNER_ENVIRONMENT", "github-hosted" if hosted else "self-hosted"
+    )
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+
+    for name, source in {
+        "df": '#!/bin/sh\nprintf "Avail\\n"\ncat "$TEST_DISK"\n',
+        "sudo": (
+            '#!/bin/sh\nbasename "$2" >> "$TEST_CLEANED"\n'
+            'printf "%s" "$TEST_RECOVERED" > "$TEST_DISK"\n'
+        ),
+    }.items():
+        command = tmp_path / name
+        command.write_text(source, encoding="utf-8")
+        command.chmod(0o755)
+    source = (SCRIPTS_DIR / "prepare_hosted_runner.sh").read_text(encoding="utf-8")
+    for path in (
+        "/usr/local/lib/android",
+        "/usr/share/dotnet",
+        "/opt/ghc",
+        "/usr/local/.ghcup",
+    ):
+        target = tmp_path / Path(path).name
+        if target.name in ("android", "dotnet"):
+            target.mkdir()
+        source = source.replace(path, f'"{target}"')
+
+    process = subprocess.run(["bash", "-c", source], capture_output=True, text=True)
+    assert process.returncode == expected_status, process.stderr
+    assert (
+        calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    ) == cleaned
 
 
 def test_domain_it_isolated_shards_cover_every_infrastructure_family() -> None:
@@ -503,49 +698,96 @@ def test_domain_it_isolated_shards_cover_every_infrastructure_family() -> None:
         "clickhouse": (
             "com.pista.spark.sql.clickhouse.meta,"
             "com.pista.spark.sql.connector.clickhouse",
-            11,
         ),
         "doris": (
             "com.pista.spark.sql.doris.meta,com.pista.spark.sql.connector.doris",
-            31,
         ),
-        "iceberg": ("com.pista.spark.sql.batch.iceberg", 6),
         "support": (
             "com.pista.spark.sql.test.util,com.pista.spark.sql.batch,"
             "com.pista.spark.sql.test.container",
-            4,
         ),
     }
-    for name, (packages, count) in expected_shards.items():
+    for name, (packages,) in expected_shards.items():
         assert f"    {name})" in script
         assert packages in script
-        assert f"expected_tests={count}" in script
 
     assert "-DmembersOnlySuites=" in script
-    assert "actual_tests" in script
-    assert "expected_tests" in script
-    assert "set -- clickhouse doris iceberg support" in script
+    assert "set -- clickhouse doris support" in script
     assert 'run_requested_shard "$shard"' in script
     assert "Unknown Domain IT shard" in script
-    assert sum(count for _, count in expected_shards.values()) == 52
 
     for name in ("ci.yml", "nightly.yml", "release-candidate.yml"):
         workflow = (project_root / ".github/workflows" / name).read_text(
             encoding="utf-8"
         )
         assert "scripts/run_domain_it.sh" in workflow
+        assert workflow.count("scripts/run_domain_it.sh jvm") == 1
+        assert "  iceberg-it:" not in workflow
         assert "run: mvn -B -Pit test" not in workflow
 
     ci = (project_root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    for shard in ("clickhouse", "doris", "iceberg", "support", "submitter"):
+    assert ci.count("scripts/check_public_content.py") == 1
+    assert ci.count("scripts/run_domain_it.sh iceberg") == 1
+    for shard in ("clickhouse", "doris", "support"):
         job = re.split(
             r"\n  [a-z][\w-]*:", ci.split(f"  {shard}-it:", 1)[1], maxsplit=1
         )[0]
         assert f"scripts/run_domain_it.sh {shard}" in job
         assert f"name: {shard}-it-reports" in job
         assert "**/target/surefire-reports/pista-it/**" in job
-        assert ("actions/download-artifact@" in job) is (shard == "submitter")
+        assert "actions/download-artifact@" not in job
         assert f"- {shard}-it" in ci.split("  core-gate:", 1)[1]
+    for job in ("submitter-it", "submitter-doris-it"):
+        assert f"- {job}" in ci.split("  core-gate:", 1)[1].split("runs-on:", 1)[0]
+    assert ci.count("uses: ./.github/workflows/submitter-it.yml") == 2
+    for name in ("nightly.yml", "release-candidate.yml"):
+        workflow = (WORKFLOW_DIR / name).read_text(encoding="utf-8")
+        assert "PISTA_JVM_REPORT:" in workflow
+
+
+@pytest.mark.parametrize(
+    ("change", "finding"),
+    [
+        ("valid", ""),
+        ("manifest", "packaged-function-manifest-mismatch"),
+        ("extra provider", "unexpected-service-provider"),
+        ("duplicate provider", "duplicate-service-provider"),
+    ],
+)
+def test_assembly_contract_checks_manifest_and_exact_services(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str,
+    finding: str,
+) -> None:
+    target = tmp_path / "pista-assembly/target"
+    target.mkdir(parents=True)
+    manifest = (
+        tmp_path / "pista-catalyst/target/classes" / assembly_check.FUNCTION_MANIFEST
+    )
+    manifest.parent.mkdir(parents=True)
+    manifest.write_bytes(b"[]")
+    with zipfile.ZipFile(target / "pista-test.jar", "w") as archive:
+        archive.writestr(
+            assembly_check.FUNCTION_MANIFEST, "[{}]" if change == "manifest" else "[]"
+        )
+        for entry, source in assembly_check.PROJECT_COMPLIANCE.items():
+            (tmp_path / source).write_text("Compliance metadata", encoding="utf-8")
+            archive.writestr(entry, "Compliance metadata")
+        for entry in assembly_check.DEPENDENCY_COMPLIANCE:
+            archive.writestr(entry, "Dependency metadata")
+        for entry, expected in assembly_check.REQUIRED_SERVICES.items():
+            providers = sorted(expected)
+            if change == "extra provider":
+                providers.append("example.UnexpectedProvider")
+            if change == "duplicate provider":
+                providers.append(providers[0])
+            archive.writestr(entry, "\n".join(providers))
+    monkeypatch.setattr(sys, "argv", ["check_assembly.py", "--root", str(tmp_path)])
+    assert assembly_check.main() == (1 if finding else 0)
+    if finding:
+        assert finding in capsys.readouterr().out
 
 
 def test_sbom_generation_excludes_provided_components() -> None:
@@ -573,15 +815,74 @@ def test_ci_toolchains_use_pinned_java_and_maven_wrapper() -> None:
         "ci.yml",
         "nightly.yml",
         "release-candidate.yml",
+        "submitter-it.yml",
         "osv-scan.yml",
     ):
         workflow = (WORKFLOW_DIR / workflow_name).read_text()
-        assert 'java-version: "17.0.18.9.1"' in workflow
+        java_setup = (
+            workflow
+            if workflow_name == "osv-scan.yml"
+            else BUILD_JAVA_ACTION.read_text()
+        )
+        assert 'java-version: "17.0.18.9.1"' in java_setup
         assert not re.search(r"(?<![\w./])mvn -B", workflow)
     for script_name in ("run_domain_it.sh", "generate_sbom.sh"):
         script = (SCRIPTS_DIR / script_name).read_text()
         assert "./mvnw" in script
         assert not re.search(r"(?<![\w./])mvn (?:-B|\")", script)
+
+
+def test_maven_build_cache_is_restored_by_consumers_and_saved_by_nightly() -> None:
+    action = BUILD_JAVA_ACTION.read_text(encoding="utf-8")
+    assert "uses: actions/cache/restore@" in action
+    assert "cache: maven" not in action
+    assert "actions/cache/save@" not in action
+    prefix = "pista-maven-build-v1-${{ runner.os }}-${{ runner.arch }}-corretto-${{ steps.java.outputs.version }}-"
+    assert f"key: {prefix}${{{{ hashFiles(" in action
+    assert f"restore-keys: |\n          {prefix}\n" in action
+    assert "hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties')" in action
+    for workflow_name in ("ci.yml", "release-candidate.yml", "submitter-it.yml"):
+        workflow = (WORKFLOW_DIR / workflow_name).read_text(encoding="utf-8")
+        assert "uses: ./.github/actions/setup-build-java" in workflow
+        assert "cache: maven" not in workflow
+        assert "actions/cache/save@" not in workflow
+
+    nightly = (WORKFLOW_DIR / "nightly.yml").read_text(encoding="utf-8")
+    save = nightly.split("- name: Save Maven build cache", 1)[1]
+    assert "actions/cache/save@" in save
+    assert "github.event.repository.default_branch" in save
+    assert "steps.build-java.outputs.cache-hit != 'true'" in save
+    assert "key: ${{ steps.build-java.outputs.cache-key }}" in save
+    for path in ("~/.m2/repository", "~/.m2/wrapper/dists"):
+        assert path in action and path in save
+    assert (
+        nightly.index("scripts/run_domain_it.sh jvm")
+        < nightly.index("scripts/check_assembly.py")
+        < nightly.index("- name: Save Maven build cache")
+    )
+
+    scanner = (WORKFLOW_DIR / "osv-scan.yml").read_text(encoding="utf-8")
+    assert "cache: maven" in scanner
+    assert "setup-build-java" not in scanner
+
+
+def test_build_java_action_change_routes_all_consumers() -> None:
+    result = classify_changes.classify_paths(
+        [".github/actions/setup-build-java/action.yml"]
+    )
+    assert result["policy"]
+    assert all(
+        result[name]
+        for name in (
+            "jvm",
+            "assembly",
+            "clickhouse",
+            "doris",
+            "iceberg",
+            "support",
+            "submitter",
+        )
+    )
 
 
 def test_only_exact_apache_wrapper_scripts_may_have_asf_header(
@@ -610,7 +911,7 @@ def test_release_candidate_binds_identity_and_scans_the_delivered_sbom() -> None
     scanner = (WORKFLOW_DIR / "osv-scan.yml").read_text(encoding="utf-8")
     check = workflow.index("prepare_release.py check")
     package = workflow.index("prepare_release.py package")
-    assert check < workflow.index("./mvnw -B test")
+    assert check < workflow.index("scripts/run_domain_it.sh jvm")
     assert workflow.index("scripts/run_domain_it.sh submitter") < package
     assert "expected_commit:" in workflow and "version:" in workflow
     assert '-Dpista.source.revision="$SOURCE_COMMIT"' in workflow

@@ -12,17 +12,15 @@ from typing import Any
 
 EXPECTED_JOBS = {
     "changes-and-policy",
-    "content-safety",
-    "language-and-docs",
-    "license-and-notice",
+    "static-checks",
     "policy-tests",
     "jvm-quality",
     "assembly-contract",
     "clickhouse-it",
     "doris-it",
-    "iceberg-it",
     "support-it",
     "submitter-it",
+    "submitter-doris-it",
     "vulnerability-scan",
 }
 
@@ -32,21 +30,35 @@ def gate_failures(needs: dict[str, Any]) -> dict[str, str]:
     classify = needs.get("changes-and-policy", {})
     outputs = classify.get("outputs", {}) if classify.get("result") == "success" else {}
     selected_jobs = {
-        f"{name}-it": name
-        for name in ("clickhouse", "doris", "iceberg", "support", "submitter")
+        "policy-tests": "policy",
+        "jvm-quality": "jvm",
+        "assembly-contract": "assembly",
+        **{f"{name}-it": name for name in ("clickhouse", "doris", "support")},
+        "submitter-doris-it": "submitter_doris",
     }
-    for name in ("jvm", "policy", "assembly", *selected_jobs.values()):
+    submitter_targets = ("submitter_spark", "submitter_clickhouse", "submitter_doris")
+    for name in ("iceberg", "submitter", *submitter_targets, *selected_jobs.values()):
         if outputs.get(name) not in ("true", "false"):
             failures[f"classification.{name}"] = "missing or invalid"
     if outputs.get("submitter") == "true" and outputs.get("assembly") != "true":
         failures["classification.assembly"] = "required by submitter"
+    has_submitter = any(outputs.get(name) == "true" for name in submitter_targets)
+    if has_submitter != (outputs.get("submitter") == "true"):
+        failures["classification.submitter"] = "inconsistent target selection"
+    if outputs.get("iceberg") == "true" and outputs.get("jvm") != "true":
+        failures["classification.jvm"] = "required by Iceberg"
     for name, data in needs.items():
         if name not in EXPECTED_JOBS:
             continue
         result = data.get("result", "missing-result")
-        allowed_skip = (
-            name in selected_jobs and outputs.get(selected_jobs[name]) == "false"
-        )
+        if name == "submitter-it":
+            allowed_skip = all(
+                outputs.get(target) == "false" for target in submitter_targets[:2]
+            )
+        else:
+            allowed_skip = (
+                name in selected_jobs and outputs.get(selected_jobs[name]) == "false"
+            )
         if result != "success" and not (allowed_skip and result == "skipped"):
             failures[name] = str(result)
     return failures

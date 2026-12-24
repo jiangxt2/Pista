@@ -53,17 +53,30 @@ DOMAINS = {
     ),
     "streaming": ("pista-streaming/",),
     "submitter": (
-        "pista-batch/",
+        "pista-batch/src/main/",
+        "pista-batch/pom.xml",
+        "pista-batch/src/test/resources/",
+        "pista-batch/src/test/scala/com/pista/spark/sql/batch/BatchSubmitterIT.scala",
         "pista-assembly/",
         "pista-metrics/src/main/",
         "pista-metrics/pom.xml",
         "shell/",
         "scripts/prepare_hosted_runner.sh",
+        ".github/workflows/submitter-it.yml",
     ),
 }
 
-POLICY_PREFIXES = (".github/workflows/", "scripts/")
+POLICY_PREFIXES = (".github/workflows/", ".github/actions/", "scripts/")
 TARGET_DOMAINS = ("clickhouse", "doris", "iceberg")
+SUBMITTER_TARGETS = ("spark", "clickhouse", "doris")
+SUBMITTER_SUITES = {
+    "SparkContainerIT.scala": "spark",
+    "SQLPipelineSubmitterIT.scala": "spark",
+    "PistaFunctionSubmitterIT.scala": "spark",
+    "SparkSQLSubmitterClickHouseIT.scala": "clickhouse",
+    "SparkSQLSubmitterDorisIT.scala": "doris",
+}
+BATCH_TEST_PREFIX = "pista-batch/src/test/scala/com/pista/spark/sql/batch/"
 CONNECTOR_PREFIX = "pista-connector/"
 
 
@@ -99,21 +112,24 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         domain: any(matches(path, prefixes) for path in paths)
         for domain, prefixes in DOMAINS.items()
     }
+    values["assembly"] = any(
+        matches(path, DOMAINS["assembly"]) and "/src/test/" not in path
+        for path in paths
+    )
     values["policy"] = any(matches(path, POLICY_PREFIXES) for path in paths)
     shared = (
         "pom.xml",
         "pista-common/",
-        "pista-catalyst/",
         "pista-sql/",
         "pista-test-common/",
         "pista-batch/src/main/",
         "pista-batch/pom.xml",
         "sqls/",
         "examples/",
-        "scripts/prepare_hosted_runner.sh",
         "scripts/run_domain_it.sh",
         "scripts/DiscoverIntegrationTests.java",
         "scripts/verify_it_reports.py",
+        ".github/actions/setup-build-java/",
         ".github/workflows/ci.yml",
     )
     safe_nonruntime = (
@@ -133,6 +149,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         "scripts/check_public_license.py",
         "scripts/check_language.py",
         "scripts/check_markdown.py",
+        "scripts/prepare_hosted_runner.sh",
         "scripts/tests/",
         ".github/workflows/",
     )
@@ -166,7 +183,10 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         )
         for path in paths
     )
-    values["domain_all"] = unknown or any(matches(path, shared) for path in paths)
+    shared_changes = any(matches(path, shared) for path in paths)
+    values["domain_all"] = (
+        unknown or shared_changes or ("scripts/prepare_hosted_runner.sh" in paths)
+    )
     values["connector_all"] = any(
         path.startswith(CONNECTOR_PREFIX)
         and not any(matches(path, DOMAINS[domain]) for domain in TARGET_DOMAINS)
@@ -177,30 +197,53 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         or values["connector_all"]
         or any(values[name] for name in TARGET_DOMAINS)
     )
-    values["support"] = values["domain_all"] or any(
-        path.startswith("pista-batch/src/test/")
-        and not matches(path, DOMAINS["iceberg"])
+    batch_suites = {
+        path.removeprefix(BATCH_TEST_PREFIX)
         for path in paths
+        if path.startswith(BATCH_TEST_PREFIX) and not matches(path, DOMAINS["iceberg"])
+    }
+    unclassified_batch_it = any(
+        suite.endswith("IT.scala") and suite not in SUBMITTER_SUITES
+        for suite in batch_suites
     )
+    values["support"] = values["domain_all"] or unclassified_batch_it
     values["domain_it"] = values["domain_it"] or values["support"]
-    target_production = any(
-        any(matches(path, DOMAINS[domain]) for domain in TARGET_DOMAINS)
-        and "/src/test/" not in path
-        for path in paths
-    )
-    values["submitter"] = (
+    all_submitter = (
         values["submitter"]
         or values["domain_all"]
         or values["connector_all"]
-        or target_production
+        or unclassified_batch_it
+    )
+    changed_submitter_targets = {
+        SUBMITTER_SUITES[suite] for suite in batch_suites if suite in SUBMITTER_SUITES
+    }
+    if any(
+        matches(path, ("pista-catalyst/pom.xml", "pista-catalyst/src/main/"))
+        for path in paths
+    ):
+        changed_submitter_targets.add("spark")
+    for target in SUBMITTER_TARGETS:
+        domain = "iceberg" if target == "spark" else target
+        values[f"submitter_{target}"] = (
+            all_submitter
+            or target in changed_submitter_targets
+            or any(
+                matches(path, DOMAINS[domain]) and "/src/test/" not in path
+                for path in paths
+            )
+        )
+    values["submitter"] = any(
+        values[f"submitter_{target}"] for target in SUBMITTER_TARGETS
     )
     for domain in TARGET_DOMAINS:
         values[domain] = (
             values[domain] or values["domain_all"] or values["connector_all"]
         )
-    if unknown:
+    if unknown or shared_changes:
         values["jvm"] = True
+    if unknown:
         values["policy"] = True
+    values["iceberg"] = values["iceberg"] and values["jvm"]
     values["assembly"] = values["assembly"] or values["submitter"]
     values["any"] = bool(paths)
     return values
@@ -213,7 +256,16 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument(
         "--selection",
-        choices=("", "all", "clickhouse", "doris", "iceberg", "support", "submitter"),
+        choices=(
+            "",
+            "all",
+            "clickhouse",
+            "doris",
+            "iceberg",
+            "support",
+            "submitter",
+            *(f"submitter-{target}" for target in SUBMITTER_TARGETS),
+        ),
         default="",
     )
     args = parser.parse_args()
@@ -223,12 +275,21 @@ def main() -> int:
     if args.selection:
         for name in ("clickhouse", "doris", "iceberg", "support", "submitter"):
             values[name] = args.selection in ("all", name)
+        for target in SUBMITTER_TARGETS:
+            values[f"submitter_{target}"] = args.selection in (
+                "all",
+                "submitter",
+                f"submitter-{target}",
+            )
+        values["submitter"] = any(
+            values[f"submitter_{target}"] for target in SUBMITTER_TARGETS
+        )
         values["domain_it"] = any(
             values[name] for name in ("clickhouse", "doris", "iceberg", "support")
         )
         values["assembly"] = values["submitter"]
-        values["jvm"] = True
-        values["policy"] = True
+        values["jvm"] = args.selection in ("all", "iceberg")
+        values["policy"] = args.selection == "all"
 
     lines = [f"{name}={str(value).lower()}" for name, value in sorted(values.items())]
     lines.append(f"changed_count={len(paths)}")

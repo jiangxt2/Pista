@@ -1,0 +1,36 @@
+name: submitter-it
+
+on:
+  workflow_call:
+    inputs:
+      shard:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-build-java
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pista-assembly
+          path: .
+      - run: scripts/prepare_hosted_runner.sh
+      - env:
+          SHARD: ${{ inputs.shard }}
+          PISTA_JVM_REPORT: pista-it-jvm-assembly
+        run: scripts/run_domain_it.sh "$SHARD"
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.shard }}-it-reports
+          path: |
+            **/target/pista-it-*/**
+            **/target/surefire-reports/pista-it/**
+          if-no-files-found: warn

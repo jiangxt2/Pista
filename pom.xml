@@ -47,6 +47,7 @@
         <!-- Host-side assembly copied into the Spark Submitter IT container. -->
         <pista.it.submitter.jar>${maven.multiModuleProjectDirectory}/pista-assembly/target/pista-${revision}.jar</pista.it.submitter.jar>
         <pista.it.submit.timeout.seconds>600</pista.it.submit.timeout.seconds>
+        <pista.it.submitter.tags>com.pista.SubmitterIT</pista.it.submitter.tags>
         <pista.it.iceberg.jar>${settings.localRepository}/org/apache/iceberg/iceberg-spark-runtime-3.5_${scala.binary.version}/${iceberg.version}/iceberg-spark-runtime-3.5_${scala.binary.version}-${iceberg.version}.jar</pista.it.iceberg.jar>
         <!-- Docker Desktop 4.84 / Engine 29 rejects the API version (1.32)
              selected by Testcontainers 1.20.4; 1.40 is supported by the
@@ -536,7 +537,7 @@
                             <groupId>org.scalatest</groupId>
                             <artifactId>scalatest-maven-plugin</artifactId>
                             <configuration>
-                                <tagsToInclude>com.pista.SubmitterIT</tagsToInclude>
+                                <tagsToInclude>${pista.it.submitter.tags}</tagsToInclude>
                                 <forkMode>once</forkMode>
                                 <parallel>false</parallel>
                             </configuration>

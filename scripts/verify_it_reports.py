@@ -11,17 +11,32 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
-SHARDS = {"clickhouse", "doris", "iceberg", "support", "submitter"}
+SUBMITTER_SHARDS = {"submitter-spark", "submitter-clickhouse", "submitter-doris"}
+SHARDS = {"clickhouse", "doris", "iceberg", "support", *SUBMITTER_SHARDS}
+GROUPS = {
+    "submitter": SUBMITTER_SHARDS,
+    "submitter-standard": SUBMITTER_SHARDS - {"submitter-doris"},
+}
 
 
 def decoded(value: str) -> str:
     return base64.b64decode(value, validate=True).decode("utf-8")
 
 
-def verify(root: Path, shard_name: str, directory: str, before: bool) -> None:
+def verify(
+    root: Path,
+    shard_name: str,
+    directory: str,
+    before: bool,
+    *,
+    jvm: bool = False,
+    inventory_directory: str | None = None,
+) -> None:
     expected: collections.Counter[tuple[str, str, str]] = collections.Counter()
     external: collections.Counter[str] = collections.Counter()
-    inventories = sorted(root.glob(f"*/target/{directory}/discovered.tsv"))
+    inventories = sorted(
+        root.glob(f"*/target/{inventory_directory or directory}/discovered.tsv")
+    )
     if not inventories:
         raise ValueError("No ScalaTest discovery inventories found")
     for inventory in inventories:
@@ -42,25 +57,33 @@ def verify(root: Path, shard_name: str, directory: str, before: bool) -> None:
         "com.pista.spark.sql.batch.iceberg.SparkSQLSubmitterIcebergRestIT": 1
     }:
         raise ValueError(f"Unexpected external test inventory: {external}")
-    selected = {(suite, test) for shard, suite, test in expected if shard == shard_name}
-    if not selected:
-        raise ValueError(f"No tests discovered for {shard_name}")
+    selected_shards = GROUPS.get(shard_name, {shard_name})
+    empty_shards = selected_shards - {shard for shard, _, _ in expected}
+    if empty_shards:
+        raise ValueError(f"No tests discovered for {sorted(empty_shards)}")
+    selected = {
+        (suite, test) for shard, suite, test in expected if shard in selected_shards
+    }
     if before:
         print(f"Discovered {len(selected)} tests for {shard_name}")
         return
     reports = sorted(root.glob(f"*/target/{directory}/TEST-*.xml"))
     actual: collections.Counter[tuple[str, str]] = collections.Counter()
+    integration_suites = {suite for _, suite, _ in expected} | external.keys()
     for report in reports:
         suite = ET.parse(report).getroot()
         if int(suite.get("errors", "0")) or int(suite.get("failures", "0")):
             raise ValueError(f"Failed or aborted suite in {report}")
         for test in suite.findall("testcase"):
+            classname = test.get("classname", "")
+            if jvm and classname not in integration_suites:
+                continue
             if any(
                 test.find(status) is not None
                 for status in ("skipped", "failure", "error")
             ):
                 raise ValueError(f"Non-successful test in {report}: {test.get('name')}")
-            actual[(test.get("classname", ""), test.get("name", ""))] += 1
+            actual[(classname, test.get("name", ""))] += 1
     missing = selected - actual.keys()
     extra = actual.keys() - selected
     repeated = [identity for identity, count in actual.items() if count != 1]
@@ -73,12 +96,26 @@ def verify(root: Path, shard_name: str, directory: str, before: bool) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("shard", choices=sorted(SHARDS))
+    parser.add_argument("shard", choices=sorted(SHARDS | GROUPS.keys()))
     parser.add_argument("directory")
-    parser.add_argument("--before", action="store_true")
+    parser.add_argument("--inventory-directory")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--before", action="store_true")
+    mode.add_argument(
+        "--jvm", action="store_true", help="verify Iceberg in a full JVM run"
+    )
     args = parser.parse_args()
+    if args.jvm and args.shard != "iceberg":
+        parser.error("--jvm requires the iceberg shard")
     root = Path(__file__).resolve().parent.parent
-    verify(root, args.shard, args.directory, args.before)
+    verify(
+        root,
+        args.shard,
+        args.directory,
+        args.before,
+        jvm=args.jvm,
+        inventory_directory=args.inventory_directory,
+    )
     return 0
 
 

@@ -21,13 +21,12 @@ jobs:
   full-validation:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    env:
+      PISTA_JVM_REPORT: pista-it-jvm-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
-        with:
-          distribution: corretto
-          java-version: "17.0.18.9.1"
-          cache: maven
+      - id: build-java
+        uses: ./.github/actions/setup-build-java
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
@@ -41,11 +40,18 @@ jobs:
           ruff format --check scripts
           ruff check scripts
           python3 -m pytest scripts/tests -q
-      - run: ./mvnw -B test
+      - run: scripts/run_domain_it.sh jvm
       - run: |
           ./mvnw -B package -DskipTests
           python3 -B scripts/check_assembly.py
-          scripts/generate_sbom.sh
+      - name: Save Maven build cache
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.build-java.outputs.cache-hit != 'true'
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ steps.build-java.outputs.cache-key }}
       - run: scripts/prepare_hosted_runner.sh
       - run: scripts/run_domain_it.sh
       - run: scripts/run_domain_it.sh submitter

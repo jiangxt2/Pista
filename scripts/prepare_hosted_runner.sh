@@ -19,20 +19,22 @@ free_bytes() {
   df --output=avail --block-size=1 / | tail -n 1 | tr -d '[:space:]'
 }
 
-before_bytes="$(free_bytes)"
-echo "Root filesystem free space before cleanup: ${before_bytes} bytes"
+available_bytes="$(free_bytes)"
+echo "Root filesystem free space before cleanup: ${available_bytes} bytes"
 
 for target in "${reclaim_targets[@]}"; do
+  if (( available_bytes >= minimum_free_bytes )); then
+    exit 0
+  fi
   if [[ -d "$target" ]]; then
     echo "Removing unused hosted-runner tool content from $target"
     sudo find "$target" -xdev -mindepth 1 -delete
+    available_bytes="$(free_bytes)"
+    echo "Root filesystem free space after cleanup: ${available_bytes} bytes"
   fi
 done
 
-after_bytes="$(free_bytes)"
-echo "Root filesystem free space after cleanup: ${after_bytes} bytes"
-
-if (( after_bytes < minimum_free_bytes )); then
+if (( available_bytes < minimum_free_bytes )); then
   echo "Hosted runner has less than 20 GiB free after cleanup." >&2
   exit 1
 fi
