@@ -36,7 +36,8 @@ object SQLStatementExecutor extends Logging {
   private[batch] def executePipeline(
       ctx: SQLExecutionContext,
       spec: PipelineJobSpec,
-      processedSQL: Option[String]): Unit = {
+      processedSQL: Option[String],
+      writeOutput: Option[DataFrame => Unit]): Unit = {
     val (steps, read) = processedSQL match {
       case Some(sql) =>
         val statements = SQLTemplateEngine.splitStatements(sql)
@@ -52,7 +53,7 @@ object SQLStatementExecutor extends Logging {
 
     spec.materializePath match {
       case None =>
-        executeSteps(ctx.spark, steps, ctx.conf, read, Some(spec), spec.prepareInput)
+        executeSteps(ctx.spark, steps, ctx.conf, read, Some(spec), spec.prepareInput, writeOutput)
       case Some(basePath) =>
         val manager = new MaterializationManager(registerCleanupHook = false)
         val prepare = (df: DataFrame) => {
@@ -60,7 +61,7 @@ object SQLStatementExecutor extends Logging {
           manager.initialize(ctx.spark, basePath)
           manager.checkpoint(prepared).dataFrame
         }
-        try executeSteps(ctx.spark, steps, ctx.conf, read, Some(spec), prepare)
+        try executeSteps(ctx.spark, steps, ctx.conf, read, Some(spec), prepare, writeOutput)
         finally manager.cleanup()
     }
   }
@@ -71,9 +72,10 @@ object SQLStatementExecutor extends Logging {
       conf: ConfigReader,
       read: (String, Boolean) => DataFrame,
       pipeline: Option[PipelineJobSpec],
-      prepare: DataFrame => DataFrame): Unit = {
+      prepare: DataFrame => DataFrame,
+      writeOutput: Option[DataFrame => Unit] = None): Unit = {
     val write: DataFrame => Unit = pipeline match {
-      case Some(spec) => spec.write
+      case Some(spec) => writeOutput.getOrElse(spec.write _)
       case None =>
         val output = OutputRouter.extractOutputConfig(conf)
         df => OutputRouter.write(df, output)

@@ -35,11 +35,18 @@ private[batch] object IcebergSnapshotWrite {
   private val SummaryKey = "pista.run_id"
   private val WriteOption = s"snapshot-property.$SummaryKey"
 
-  def prepare(spark: SparkSession, spec: PipelineJobSpec): (IcebergSnapshotWrite, PipelineJobSpec) = {
+  def prepare(spec: PipelineJobSpec): SparkSession => (IcebergSnapshotWrite, PipelineJobSpec) = {
     val target = spec.outputTable.getOrElse(throw tableRequired())
     if (spec.output.options.keysIterator.exists(_.equalsIgnoreCase(WriteOption)))
       throw PistaErrors.writerValidationError(s"$WriteOption is reserved for Iceberg write results")
 
+    spark => configureWrite(spark, spec, target)
+  }
+
+  private def configureWrite(
+      spark: SparkSession,
+      spec: PipelineJobSpec,
+      target: String): (IcebergSnapshotWrite, PipelineJobSpec) = {
     val plan = EliminateSubqueryAliases(spark.table(target).queryExecution.analyzed)
     val table = plan match {
       case relation: DataSourceV2Relation

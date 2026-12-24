@@ -2,12 +2,14 @@ package com.pista.spark.sql.batch.iceberg
 
 import com.pista.spark.errors.PistaWriterException
 import com.pista.spark.sql.batch.{IcebergSnapshotWrite, PipelineJobSpec, SparkSQLSubmitter}
-import com.pista.spark.sql.conf.ConfigReader
+import com.pista.spark.sql.conf.{ConfigReader, SubmitterConf}
 import org.apache.spark.sql.SparkSession
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.io.File
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
 import java.util
 
 /**
@@ -128,8 +130,9 @@ class SparkSQLSubmitterIcebergSuite extends AnyFunSuite with BeforeAndAfterAll {
     try {
       session.sql(s"CREATE TABLE $target (id INT) USING iceberg")
       val spec = PipelineJobSpec.fromConf(ConfigReader(session))
-      val (first, firstSpec) = IcebergSnapshotWrite.prepare(session, spec)
-      val (second, secondSpec) = IcebergSnapshotWrite.prepare(session, spec)
+      val prepare = IcebergSnapshotWrite.prepare(spec)
+      val (first, firstSpec) = prepare(session)
+      val (second, secondSpec) = prepare(session)
       assert(first.resolve(session).snapshot == Left("No snapshot matched the write ID"))
       firstSpec.write(session.sql("SELECT 1 AS id"))
       secondSpec.write(session.sql("SELECT 2 AS id"))
@@ -144,6 +147,41 @@ class SparkSQLSubmitterIcebergSuite extends AnyFunSuite with BeforeAndAfterAll {
       session.sql(s"DROP TABLE $target")
       assert(first.resolve(session).snapshot.left.toOption.exists(_.startsWith("Snapshot metadata lookup failed")))
     } finally session.sql(s"DROP TABLE IF EXISTS $target")
+  }
+
+  test("pipeline SQL resolves an unqualified Iceberg output after switching namespaces") {
+    val initialTable = table("namespace_output")
+    val targetNamespace = "local.snapshot_target"
+    val targetTable = s"$targetNamespace.namespace_output"
+    val session = pipelineSession("namespace_output")
+    val script = Files.createTempFile("pista-iceberg-namespace-", ".sql")
+    try {
+      session.sql(s"CREATE NAMESPACE $targetNamespace")
+      session.sql(s"CREATE TABLE $initialTable (id INT) USING iceberg")
+      session.sql(s"CREATE TABLE $targetTable (id INT) USING iceberg")
+      session.conf.unset("spark.pista.pipeline.input.table")
+      session.conf.set(SubmitterConf.SQL_FILE.key, script.toString)
+      Files.write(script, s"USE $targetNamespace; SELECT 77 AS id".getBytes(UTF_8))
+
+      session.sql("USE local.db_iceberg_test")
+      SparkSQLSubmitter.submitConfiguredJob(session)
+      assert(session.table(targetTable).count() == 1L)
+      assert(session.table(initialTable).count() == 0L)
+
+      session.sql("USE local.db_iceberg_test")
+      val result = SparkSQLSubmitter.submitIcebergPipeline(session)
+      val snapshotId = result.snapshot.fold(reason => fail(reason), identity)
+      assert(result.table == "`local`.`snapshot_target`.`namespace_output`")
+      assert(session.table(initialTable).count() == 0L)
+      assert(session.sql(s"SELECT id FROM $targetTable VERSION AS OF $snapshotId")
+        .collect().map(_.getInt(0)).toSeq == Seq(77, 77))
+    } finally {
+      Files.deleteIfExists(script)
+      session.sql("USE local.db_iceberg_test")
+      session.sql(s"DROP TABLE IF EXISTS $initialTable")
+      session.sql(s"DROP TABLE IF EXISTS $targetTable")
+      session.sql(s"DROP NAMESPACE IF EXISTS $targetNamespace")
+    }
   }
 
   test("the snapshot entry point rejects a reserved option before writing") {

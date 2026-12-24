@@ -5,7 +5,7 @@ import com.pista.spark.sql.conf.{ConfigReader, SubmitterConf}
 import com.pista.spark.util.SQLTemplateEngine
 import org.apache.spark.SparkFiles
 import org.apache.spark.internal.Logging
-import org.apache.spark.sql.SparkSession
+import org.apache.spark.sql.{DataFrame, SparkSession}
 
 import java.io.File
 import java.util
@@ -47,9 +47,17 @@ object SparkSQLSubmitter extends Logging {
       if (!yamlPipeline && !ctx.conf.get(SubmitterConf.PIPELINE_ENABLED))
         throw PistaErrors.writerValidationError("An Iceberg write result requires pipeline mode")
       val spec = PipelineJobSpec.fromConf(ctx.conf)
-      val (write, configuredSpec) = IcebergSnapshotWrite.prepare(spark, spec)
-      executePipeline(ctx, configuredSpec)
-      write.resolve(spark)
+      val prepareWrite = IcebergSnapshotWrite.prepare(spec)
+      var completedWrite: Option[IcebergSnapshotWrite] = None
+      executePipeline(ctx, spec, Some { result =>
+        // Earlier SQL statements may have changed the current catalog or namespace.
+        val (write, configuredSpec) = prepareWrite(result.sparkSession)
+        configuredSpec.write(result)
+        completedWrite = Some(write)
+      })
+      completedWrite.getOrElse {
+        throw new IllegalStateException("Pipeline completed without executing its Iceberg write")
+      }.resolve(spark)
     }
 
   private def withPipelineConfig[A](spark: SparkSession)(run: Boolean => A): A = {
@@ -74,12 +82,15 @@ object SparkSQLSubmitter extends Logging {
     }
   }
 
-  private def executePipeline(ctx: SQLExecutionContext, spec: PipelineJobSpec): Unit = {
+  private def executePipeline(
+      ctx: SQLExecutionContext,
+      spec: PipelineJobSpec,
+      writeOutput: Option[DataFrame => Unit] = None): Unit = {
     val sql = spec.input match {
       case PipelineJobSpec.SqlFile(path) => Some(readSQLFile(path, ctx))
       case _ => None
     }
-    SQLStatementExecutor.executePipeline(ctx, spec, sql)
+    SQLStatementExecutor.executePipeline(ctx, spec, sql, writeOutput)
   }
 
   /** Public API: Independent entry scenario, initialize complete context */
