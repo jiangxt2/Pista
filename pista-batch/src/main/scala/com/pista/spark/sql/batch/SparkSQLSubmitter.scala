@@ -26,10 +26,36 @@ object SparkSQLSubmitter extends Logging {
 
   def main(args: Array[String]): Unit = submitConfiguredJob(sparkSession)
 
-  private[batch] def submitConfiguredJob(spark: SparkSession): Unit = {
+  private[batch] def submitConfiguredJob(spark: SparkSession): Unit =
+    withPipelineConfig(spark) { yamlPipeline =>
+      val ctx = SQLExecutionContext.init(spark)
+      if (yamlPipeline || ctx.conf.get(SubmitterConf.PIPELINE_ENABLED)) {
+        executePipeline(ctx, PipelineJobSpec.fromConf(ctx.conf))
+      } else {
+        val path = ctx.conf.require(SubmitterConf.SQL_FILE)
+        SQLStatementExecutor.execute(ctx.spark, readSQLFile(path, ctx), ctx.typedArgs, ctx.conf)
+      }
+    }
+
+  /**
+   * Run a configured pipeline against an existing Iceberg table and look up its write snapshot.
+   * A lookup failure after execution is represented in the result.
+   */
+  def submitIcebergPipeline(spark: SparkSession): IcebergWriteResult =
+    withPipelineConfig(spark) { yamlPipeline =>
+      val ctx = SQLExecutionContext.init(spark)
+      if (!yamlPipeline && !ctx.conf.get(SubmitterConf.PIPELINE_ENABLED))
+        throw PistaErrors.writerValidationError("An Iceberg write result requires pipeline mode")
+      val spec = PipelineJobSpec.fromConf(ctx.conf)
+      val (write, configuredSpec) = IcebergSnapshotWrite.prepare(spark, spec)
+      executePipeline(ctx, configuredSpec)
+      write.resolve(spark)
+    }
+
+  private def withPipelineConfig[A](spark: SparkSession)(run: Boolean => A): A = {
     val conf = ConfigReader(spark)
     conf.get(SubmitterConf.PIPELINE_CONFIG) match {
-      case None => executeConfiguredJob(spark)
+      case None => run(false)
       case Some(path) =>
         if (conf.contains(SubmitterConf.PIPELINE_ENABLED) && !conf.get(SubmitterConf.PIPELINE_ENABLED))
           throw PipelineYaml.invalid("requires pipeline.enabled to be true or unset")
@@ -41,27 +67,19 @@ object SparkSQLSubmitter extends Logging {
         // Connectors and processors also read Pista settings from the job's Spark session.
         try {
           defaults.foreach { case (key, value) => spark.conf.set(key, value) }
-          executeConfiguredJob(spark, yamlPipeline = true)
+          run(true)
         } finally {
           defaults.keys.foreach(spark.conf.unset)
         }
     }
   }
 
-  private def executeConfiguredJob(spark: SparkSession, yamlPipeline: Boolean = false): Unit = {
-    val ctx = SQLExecutionContext.init(spark)
-
-    if (yamlPipeline || ctx.conf.get(SubmitterConf.PIPELINE_ENABLED)) {
-      val spec = PipelineJobSpec.fromConf(ctx.conf)
-      val sql = spec.input match {
-        case PipelineJobSpec.SqlFile(path) => Some(readSQLFile(path, ctx))
-        case _ => None
-      }
-      SQLStatementExecutor.executePipeline(ctx, spec, sql)
-    } else {
-      val path = ctx.conf.require(SubmitterConf.SQL_FILE)
-      SQLStatementExecutor.execute(ctx.spark, readSQLFile(path, ctx), ctx.typedArgs, ctx.conf)
+  private def executePipeline(ctx: SQLExecutionContext, spec: PipelineJobSpec): Unit = {
+    val sql = spec.input match {
+      case PipelineJobSpec.SqlFile(path) => Some(readSQLFile(path, ctx))
+      case _ => None
     }
+    SQLStatementExecutor.executePipeline(ctx, spec, sql)
   }
 
   /** Public API: Independent entry scenario, initialize complete context */

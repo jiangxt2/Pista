@@ -1,6 +1,8 @@
 package com.pista.spark.sql.batch.iceberg
 
-import com.pista.spark.sql.batch.SparkSQLSubmitter
+import com.pista.spark.errors.PistaWriterException
+import com.pista.spark.sql.batch.{IcebergSnapshotWrite, PipelineJobSpec, SparkSQLSubmitter}
+import com.pista.spark.sql.conf.ConfigReader
 import org.apache.spark.sql.SparkSession
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.funsuite.AnyFunSuite
@@ -12,7 +14,7 @@ import java.util
  * Native Spark SQL and Iceberg Catalog integration tests.
  *
  * These tests deliberately use Spark SQL and Iceberg's SparkCatalog directly. They do not use a
- * Pista Iceberg writer, Pista Iceberg configuration, or Pista snapshot metadata injection.
+ * Pista-specific Iceberg writer.
  */
 class SparkSQLSubmitterIcebergSuite extends AnyFunSuite with BeforeAndAfterAll {
 
@@ -91,6 +93,81 @@ class SparkSQLSubmitterIcebergSuite extends AnyFunSuite with BeforeAndAfterAll {
       assert(spark.table(target).collect().length == 1)
       assert(spark.table(target).columns.toSeq == Seq("id", "name"))
     } finally dropTable("native_ctas")
+  }
+
+  test("pipeline append and overwrite return their own readable Iceberg snapshots") {
+    val name = "`snapshot.result`"
+    val target = table(name)
+    val session = pipelineSession(target)
+    try {
+      session.sql(s"CREATE TABLE $target (id INT) USING iceberg")
+      session.sql(s"INSERT INTO $target VALUES (1)")
+      session.conf.set("spark.pista.output.options.snapshot-property.source", "pista-test")
+      val appended = SparkSQLSubmitter.submitIcebergPipeline(session)
+
+      session.conf.set("spark.pista.output.mode", "overwrite")
+      val overwritten = SparkSQLSubmitter.submitIcebergPipeline(session)
+      assert(appended.table == "`local`.`db_iceberg_test`.`snapshot.result`")
+      assert(overwritten.table == appended.table)
+      assert(overwritten.writeId != appended.writeId)
+      def rowsAt(id: Long): Seq[Int] =
+        session.sql(s"SELECT id FROM $target VERSION AS OF $id").collect().map(_.getInt(0)).sorted.toSeq
+      val appendId = appended.snapshot.fold(reason => fail(reason), identity)
+      val overwriteId = overwritten.snapshot.fold(reason => fail(reason), identity)
+      assert(rowsAt(appendId) == Seq(1, 2))
+      assert(rowsAt(overwriteId) == Seq(2))
+      val properties = session.table(s"$target.snapshots")
+        .selectExpr("snapshot_id", "summary['source']").collect()
+      assert(properties.exists(row => row.getLong(0) == appendId && row.getString(1) == "pista-test"))
+    } finally session.sql(s"DROP TABLE IF EXISTS $target")
+  }
+
+  test("snapshot lookup follows the write ID when another writer commits before lookup") {
+    val target = table("interleaved_snapshot")
+    val session = pipelineSession(target)
+    try {
+      session.sql(s"CREATE TABLE $target (id INT) USING iceberg")
+      val spec = PipelineJobSpec.fromConf(ConfigReader(session))
+      val (first, firstSpec) = IcebergSnapshotWrite.prepare(session, spec)
+      val (second, secondSpec) = IcebergSnapshotWrite.prepare(session, spec)
+      assert(first.resolve(session).snapshot == Left("No snapshot matched the write ID"))
+      firstSpec.write(session.sql("SELECT 1 AS id"))
+      secondSpec.write(session.sql("SELECT 2 AS id"))
+      val firstId = first.resolve(session).snapshot.fold(reason => fail(reason), identity)
+      val secondId = second.resolve(session).snapshot.fold(reason => fail(reason), identity)
+      assert(firstId != secondId)
+      assert(session.sql(s"SELECT id FROM $target VERSION AS OF $firstId").collect().map(_.getInt(0))
+        .toSeq == Seq(1))
+
+      firstSpec.write(session.sql("SELECT 3 AS id"))
+      assert(first.resolve(session).snapshot == Left("Multiple snapshots matched the write ID"))
+      session.sql(s"DROP TABLE $target")
+      assert(first.resolve(session).snapshot.left.toOption.exists(_.startsWith("Snapshot metadata lookup failed")))
+    } finally session.sql(s"DROP TABLE IF EXISTS $target")
+  }
+
+  test("the snapshot entry point rejects a reserved option before writing") {
+    val target = table("reserved_snapshot_option")
+    val session = pipelineSession(target)
+    try {
+      session.sql(s"CREATE TABLE $target (id INT) USING iceberg")
+      session.conf.set("spark.pista.output.options.SNAPSHOT-PROPERTY.PISTA.RUN_ID", "user-option")
+      intercept[PistaWriterException] {
+        SparkSQLSubmitter.submitIcebergPipeline(session)
+      }
+      assert(session.table(s"$target.snapshots").count() == 0)
+    } finally session.sql(s"DROP TABLE IF EXISTS $target")
+  }
+
+  private def pipelineSession(target: String): SparkSession = {
+    val session = spark.newSession()
+    spark.conf.getAll.filter { case (key, _) => key.startsWith("spark.sql.catalog.local") }
+      .foreach { case (key, value) => session.conf.set(key, value) }
+    session.sql("CREATE TEMP VIEW pipeline_snapshot_source AS SELECT 2 AS id")
+    session.conf.set("spark.pista.pipeline.enabled", "true")
+    session.conf.set("spark.pista.pipeline.input.table", "pipeline_snapshot_source")
+    session.conf.set("spark.pista.pipeline.output.table", target)
+    session
   }
 
   test("SparkSQLSubmitter executes native Iceberg INSERT INTO") {
