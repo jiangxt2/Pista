@@ -55,7 +55,7 @@ def test_legal_file_classification_routes_assembly() -> None:
     assert not result["domain_it"]
 
 
-def test_connector_classification_routes_only_its_domain_and_assembly() -> None:
+def test_connector_classification_keeps_iceberg_and_assembly_automatic() -> None:
     paths = {
         "clickhouse": (
             "pista-connector/src/main/scala/com/pista/spark/sql/connector/"
@@ -70,15 +70,16 @@ def test_connector_classification_routes_only_its_domain_and_assembly() -> None:
             "iceberg/SparkSQLSubmitterIcebergSuite.scala"
         ),
     }
-    for expected_domain, path in paths.items():
+    for domain, path in paths.items():
         result = classify_changes.classify_paths([path])
         assert result["jvm"]
-        for domain in paths:
-            assert result[domain] is (domain == expected_domain)
+        assert not result["clickhouse"] and not result["doris"]
+        assert result["iceberg"] is (domain == "iceberg")
         assert not result["connector_all"]
         assert not result["domain_all"]
-        assert result["domain_it"]
-        assert result["assembly"] is (expected_domain != "iceberg")
+        assert result["domain_it"] is (domain == "iceberg")
+        assert result["assembly"] is (domain != "iceberg")
+        assert not result["submitter"]
 
 
 def test_shared_test_infrastructure_routes_domain_and_assembly() -> None:
@@ -198,7 +199,7 @@ def test_hosted_runner_preparation_routes_all_dependent_integration_suites() -> 
     assert not result["iceberg"]
 
 
-def test_shared_connector_change_routes_all_connector_shards_only() -> None:
+def test_shared_connector_change_routes_iceberg_and_spark_submitter() -> None:
     paths = (
         "pista-connector/pom.xml",
         "pista-connector/src/main/scala/com/pista/spark/sql/connector/BatchWriteConfig.scala",
@@ -210,6 +211,10 @@ def test_shared_connector_change_routes_all_connector_shards_only() -> None:
         assert not result["domain_all"]
         assert result["domain_it"]
         assert result["assembly"]
+        assert result["iceberg"] and result["submitter_spark"]
+        assert not result["support"]
+        assert not result["clickhouse"] and not result["doris"]
+        assert not result["submitter_clickhouse"] and not result["submitter_doris"]
 
 
 def test_streaming_change_does_not_run_unrelated_database_shards() -> None:
@@ -323,7 +328,7 @@ def test_iceberg_requires_jvm_validation() -> None:
     )
 
 
-def test_shared_and_unknown_changes_route_all_integration_tests() -> None:
+def test_shared_and_unknown_changes_route_all_automatic_integration_tests() -> None:
     for path in (
         "pom.xml",
         "pista-common/src/main/scala/Example.scala",
@@ -341,29 +346,37 @@ def test_shared_and_unknown_changes_route_all_integration_tests() -> None:
         result = classify_changes.classify_paths([path])
         assert all(
             result[name]
-            for name in ("clickhouse", "doris", "iceberg", "support", "submitter")
+            for name in ("iceberg", "support", "submitter", "submitter_spark")
+        ), path
+        assert not any(
+            result[name]
+            for name in (
+                "clickhouse",
+                "doris",
+                "submitter_clickhouse",
+                "submitter_doris",
+            )
         ), path
         assert result["assembly"]
 
 
-def test_target_production_and_test_changes_route_submitter_appropriately() -> None:
+def test_clickhouse_changes_keep_jvm_and_package_production_changes() -> None:
     root = "pista-connector/src/{}/scala/com/pista/spark/sql/connector/clickhouse/Reader.scala"
     production = classify_changes.classify_paths([root.format("main")])
     test = classify_changes.classify_paths([root.format("test")])
-    assert production["clickhouse"] and production["submitter"]
-    assert production["submitter_clickhouse"]
-    assert not production["submitter_spark"] and not production["submitter_doris"]
-    assert test["clickhouse"] and not test["submitter"]
+    assert production["assembly"]
     assert not test["assembly"]
-    assert not test["doris"] and not test["support"]
+    for result in (production, test):
+        assert result["jvm"]
+        assert not result["domain_it"]
+        assert not result["submitter"]
 
 
-def test_submitter_workflow_change_selects_all_submitter_targets() -> None:
+def test_submitter_workflow_change_selects_spark_submitter() -> None:
     result = classify_changes.classify_paths([".github/workflows/submitter-it.yml"])
     assert result["policy"] and result["assembly"] and result["submitter"]
-    assert all(
-        result[f"submitter_{target}"] for target in classify_changes.SUBMITTER_TARGETS
-    )
+    assert result["submitter_spark"]
+    assert not result["submitter_clickhouse"] and not result["submitter_doris"]
     assert not result["domain_it"]
 
 
@@ -376,11 +389,11 @@ def test_submitter_workflow_change_selects_all_submitter_targets() -> None:
         ),
         (
             f"{classify_changes.BATCH_TEST_PREFIX}SparkSQLSubmitterDorisIT.scala",
-            "doris",
+            None,
         ),
         (
             f"{classify_changes.BATCH_TEST_PREFIX}SparkSQLSubmitterClickHouseIT.scala",
-            "clickhouse",
+            None,
         ),
         (f"{classify_changes.BATCH_TEST_PREFIX}SparkSQLSubmitterSuite.scala", None),
     ],
@@ -420,13 +433,14 @@ def test_metrics_runtime_and_pom_route_submitter_but_not_database_shards() -> No
 
 def test_changed_paths_preserve_both_sides_of_renames(monkeypatch) -> None:
     calls = []
+    renamed_paths = [
+        "pista-connector/src/main/scala/com/pista/spark/sql/connector/clickhouse/Reader.scala",
+        "pista-connector/src/main/scala/com/pista/spark/sql/connector/doris/Reader.scala",
+    ]
 
     def fake_git_lines(root, *args):
         calls.append(args)
-        return [
-            "pista-connector/src/main/scala/com/pista/spark/sql/connector/clickhouse/Reader.scala",
-            "pista-connector/src/main/scala/com/pista/spark/sql/connector/doris/Reader.scala",
-        ]
+        return renamed_paths
 
     monkeypatch.setattr(classify_changes, "git_lines", fake_git_lines)
     monkeypatch.setattr(
@@ -434,42 +448,57 @@ def test_changed_paths_preserve_both_sides_of_renames(monkeypatch) -> None:
     )
     paths = classify_changes.changed_files(Path("."), "base", "head")
     assert "--no-renames" in calls[0] and "-z" in calls[0]
-    result = classify_changes.classify_paths(paths)
-    assert result["clickhouse"] and result["doris"] and result["submitter"]
+    assert paths == renamed_paths
 
 
-def test_manual_shard_selection_is_explicit(monkeypatch, capsys) -> None:
-    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-    monkeypatch.setattr(classify_changes, "changed_files", lambda *_: [])
-    monkeypatch.setattr(sys, "argv", ["classify_changes.py", "--selection", "doris"])
-    assert classify_changes.main() == 0
-    outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
-    assert outputs["doris"] == "true"
-    assert outputs["clickhouse"] == outputs["submitter"] == "false"
-    assert outputs["jvm"] == "false"
-    assert outputs["policy"] == "false"
-
-    monkeypatch.setattr(sys, "argv", ["classify_changes.py", "--selection", "iceberg"])
-    assert classify_changes.main() == 0
-    outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
-    assert outputs["iceberg"] == outputs["jvm"] == "true"
-    assert outputs["doris"] == outputs["support"] == "false"
-
-    monkeypatch.setattr(sys, "argv", ["classify_changes.py", "--selection", "all"])
-    assert classify_changes.main() == 0
-    outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
-    assert all(
-        outputs[name] == "true"
-        for name in (
-            "jvm",
-            "assembly",
-            "policy",
-            "clickhouse",
-            "doris",
-            "support",
+@pytest.mark.parametrize(
+    ("selection", "expected"),
+    [
+        ("clickhouse", {"clickhouse"}),
+        ("doris", {"doris"}),
+        ("iceberg", {"jvm", "iceberg"}),
+        ("support", {"support"}),
+        ("submitter-clickhouse", {"assembly", "submitter", "submitter_clickhouse"}),
+        ("submitter-doris", {"assembly", "submitter", "submitter_doris"}),
+        ("submitter-spark", {"assembly", "submitter", "submitter_spark"}),
+        (
             "submitter",
-        )
-    )
+            {
+                "assembly",
+                "submitter",
+                "submitter_spark",
+                "submitter_clickhouse",
+                "submitter_doris",
+            },
+        ),
+        (
+            "all",
+            {
+                "jvm",
+                "policy",
+                "assembly",
+                "clickhouse",
+                "doris",
+                "iceberg",
+                "support",
+                "submitter",
+                "submitter_spark",
+                "submitter_clickhouse",
+                "submitter_doris",
+            },
+        ),
+    ],
+)
+def test_manual_shard_selection_is_explicit(
+    monkeypatch, capsys, selection: str, expected: set[str]
+) -> None:
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(classify_changes, "changed_files", lambda *_: ["pom.xml"])
+    monkeypatch.setattr(sys, "argv", ["classify_changes.py", "--selection", selection])
+    assert classify_changes.main() == 0
+    outputs = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    job_outputs = successful_needs()["changes-and-policy"]["outputs"]
+    assert {name for name in job_outputs if outputs[name] == "true"} == expected
 
 
 def test_manual_dispatch_does_not_cancel_automatic_runs() -> None:
@@ -493,6 +522,19 @@ def test_required_gate_checks_out_repository_script() -> None:
     assert "actions/checkout@" in gate
     assert gate.index("actions/checkout@") < gate.index(
         "python3 -B scripts/check_required_gate.py"
+    )
+
+
+def test_manual_dispatch_uses_a_distinct_gate_context() -> None:
+    workflow = (WORKFLOW_DIR / "ci.yml").read_text(encoding="utf-8")
+    assert (
+        "SELECTION: ${{ github.event_name == 'workflow_dispatch' && inputs.selection || '' }}"
+        in workflow
+    )
+    gate = workflow.split("  core-gate:", 1)[1]
+    assert (
+        "name: ${{ github.event_name == 'workflow_dispatch' && 'manual-gate' || 'core-gate' }}"
+        in gate
     )
 
 
@@ -866,7 +908,7 @@ def test_maven_build_cache_is_restored_by_consumers_and_saved_by_nightly() -> No
     assert "setup-build-java" not in scanner
 
 
-def test_build_java_action_change_routes_all_consumers() -> None:
+def test_build_java_action_change_routes_automatic_consumers() -> None:
     result = classify_changes.classify_paths(
         [".github/actions/setup-build-java/action.yml"]
     )
@@ -876,13 +918,13 @@ def test_build_java_action_change_routes_all_consumers() -> None:
         for name in (
             "jvm",
             "assembly",
-            "clickhouse",
-            "doris",
             "iceberg",
             "support",
-            "submitter",
+            "submitter_spark",
         )
     )
+    assert not result["clickhouse"] and not result["doris"]
+    assert not result["submitter_clickhouse"] and not result["submitter_doris"]
 
 
 def test_only_exact_apache_wrapper_scripts_may_have_asf_header(
