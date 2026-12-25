@@ -108,6 +108,7 @@ def matches(path: str, prefixes: tuple[str, ...]) -> bool:
 
 
 def classify_paths(paths: list[str]) -> dict[str, bool]:
+    """Select the jobs that run automatically for changed paths."""
     values = {
         domain: any(matches(path, prefixes) for path in paths)
         for domain, prefixes in DOMAINS.items()
@@ -192,11 +193,6 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         and not any(matches(path, DOMAINS[domain]) for domain in TARGET_DOMAINS)
         for path in paths
     )
-    values["domain_it"] = (
-        values["domain_all"]
-        or values["connector_all"]
-        or any(values[name] for name in TARGET_DOMAINS)
-    )
     batch_suites = {
         path.removeprefix(BATCH_TEST_PREFIX)
         for path in paths
@@ -207,43 +203,32 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         for suite in batch_suites
     )
     values["support"] = values["domain_all"] or unclassified_batch_it
-    values["domain_it"] = values["domain_it"] or values["support"]
-    all_submitter = (
+    values["submitter_spark"] = (
         values["submitter"]
         or values["domain_all"]
         or values["connector_all"]
         or unclassified_batch_it
-    )
-    changed_submitter_targets = {
-        SUBMITTER_SUITES[suite] for suite in batch_suites if suite in SUBMITTER_SUITES
-    }
-    if any(
-        matches(path, ("pista-catalyst/pom.xml", "pista-catalyst/src/main/"))
-        for path in paths
-    ):
-        changed_submitter_targets.add("spark")
-    for target in SUBMITTER_TARGETS:
-        domain = "iceberg" if target == "spark" else target
-        values[f"submitter_{target}"] = (
-            all_submitter
-            or target in changed_submitter_targets
-            or any(
-                matches(path, DOMAINS[domain]) and "/src/test/" not in path
-                for path in paths
-            )
+        or any(SUBMITTER_SUITES.get(suite) == "spark" for suite in batch_suites)
+        or any(
+            matches(path, ("pista-catalyst/pom.xml", "pista-catalyst/src/main/"))
+            or (matches(path, DOMAINS["iceberg"]) and "/src/test/" not in path)
+            for path in paths
         )
-    values["submitter"] = any(
-        values[f"submitter_{target}"] for target in SUBMITTER_TARGETS
     )
-    for domain in TARGET_DOMAINS:
-        values[domain] = (
-            values[domain] or values["domain_all"] or values["connector_all"]
-        )
+    values["submitter"] = values["submitter_spark"]
+    # Database jobs are selected by workflow dispatch. The prefixes still
+    # distinguish target-specific changes from shared connector changes.
+    for target in ("clickhouse", "doris"):
+        values[target] = False
+        values[f"submitter_{target}"] = False
     if unknown or shared_changes:
         values["jvm"] = True
     if unknown:
         values["policy"] = True
-    values["iceberg"] = values["iceberg"] and values["jvm"]
+    values["iceberg"] = values["jvm"] and (
+        values["iceberg"] or values["domain_all"] or values["connector_all"]
+    )
+    values["domain_it"] = values["iceberg"] or values["support"]
     values["assembly"] = values["assembly"] or values["submitter"]
     values["any"] = bool(paths)
     return values
