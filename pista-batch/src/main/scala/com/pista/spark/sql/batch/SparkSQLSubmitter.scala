@@ -27,10 +27,10 @@ object SparkSQLSubmitter extends Logging {
   def main(args: Array[String]): Unit = submitConfiguredJob(sparkSession)
 
   private[batch] def submitConfiguredJob(spark: SparkSession): Unit =
-    withPipelineConfig(spark) { yamlPipeline =>
+    withPipelineConfig(spark) { (yamlPipeline, stages) =>
       val ctx = SQLExecutionContext.init(spark)
       if (yamlPipeline || ctx.conf.get(SubmitterConf.PIPELINE_ENABLED)) {
-        executePipeline(ctx, PipelineJobSpec.fromConf(ctx.conf))
+        executePipeline(ctx, PipelineJobSpec.fromConf(ctx.conf, stages))
       } else {
         val path = ctx.conf.require(SubmitterConf.SQL_FILE)
         SQLStatementExecutor.execute(ctx.spark, readSQLFile(path, ctx), ctx.typedArgs, ctx.conf)
@@ -42,11 +42,11 @@ object SparkSQLSubmitter extends Logging {
    * A lookup failure after execution is represented in the result.
    */
   def submitIcebergPipeline(spark: SparkSession): IcebergWriteResult =
-    withPipelineConfig(spark) { yamlPipeline =>
+    withPipelineConfig(spark) { (yamlPipeline, stages) =>
       val ctx = SQLExecutionContext.init(spark)
       if (!yamlPipeline && !ctx.conf.get(SubmitterConf.PIPELINE_ENABLED))
         throw PistaErrors.writerValidationError("An Iceberg write result requires pipeline mode")
-      val spec = PipelineJobSpec.fromConf(ctx.conf)
+      val spec = PipelineJobSpec.fromConf(ctx.conf, stages)
       val prepareWrite = IcebergSnapshotWrite.prepare(spec)
       var completedWrite: Option[IcebergSnapshotWrite] = None
       executePipeline(ctx, spec, Some { result =>
@@ -60,22 +60,23 @@ object SparkSQLSubmitter extends Logging {
       }.resolve(spark)
     }
 
-  private def withPipelineConfig[A](spark: SparkSession)(run: Boolean => A): A = {
+  private def withPipelineConfig[A](spark: SparkSession)(run: (Boolean, Seq[MllibStageSpec]) => A): A = {
     val conf = ConfigReader(spark)
     conf.get(SubmitterConf.PIPELINE_CONFIG) match {
-      case None => run(false)
+      case None => run(false, Seq.empty)
       case Some(path) =>
         if (conf.contains(SubmitterConf.PIPELINE_ENABLED) && !conf.get(SubmitterConf.PIPELINE_ENABLED))
           throw PipelineYaml.invalid("requires pipeline.enabled to be true or unset")
         val file = resolveJobFile(path).getOrElse(
           throw PipelineYaml.invalid("a readable local or Spark-distributed YAML file"))
-        val defaults = PipelineYaml.read(file).filterNot { case (key, _) =>
+        val parsed = PipelineYaml.read(file)
+        val defaults = parsed.settings.filterNot { case (key, _) =>
           conf.getOption(key).isDefined
         }
         // Connectors and processors also read Pista settings from the job's Spark session.
         try {
           defaults.foreach { case (key, value) => spark.conf.set(key, value) }
-          run(true)
+          run(true, parsed.stages)
         } finally {
           defaults.keys.foreach(spark.conf.unset)
         }

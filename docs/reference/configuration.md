@@ -80,11 +80,63 @@ cluster manager.
 | Section | Fields |
 | --- | --- |
 | `input` | One of `sqlFile`, `table` or `format`. With `format`, use `path`, `schema` and `options` as needed. `filter`, `columns` and `materializePath` use the batch pipeline semantics above. |
-| `transformation` | `processors` configures and enables the existing processor chain in list order. |
+| `transformation` | `processors` configures and enables the existing processor chain in list order. `stages` configures ordered native Spark MLlib feature stages. |
 | `output` | `table` for an existing V2 table, or `format` and `path` for a writer. Also accepts `mode`, `partitionBy`, `columns`, `options` and engine settings under `clickhouse` or `doris`. |
 | `params` | Named scalar values or mappings with `value` and optional `type`. Existing FreeMarker and typed SQL parameter rules apply. |
 
-Use non-empty YAML sequences for column, partition and processor lists. Use mappings of scalar
+### MLlib feature stages
+
+Use `transformation.stages` to apply native Spark MLlib feature operators as the final
+transformation stage. Stages run in list order after configured processors and before output
+column selection. Each stage names a supported operator by its Spark MLlib class name and passes
+parameters using Spark's native parameter names and types.
+
+```yaml
+transformation:
+  stages:
+    - name: Imputer
+      params:
+        inputCols: [flux]
+        outputCols: [flux_filled]
+        strategy: mean
+    - name: StringIndexer
+      params:
+        inputCol: category
+        outputCol: category_idx
+        handleInvalid: error
+    - name: StandardScaler
+      params:
+        inputCol: flux_filled
+        outputCol: flux_scaled
+        withMean: true
+        withStd: true
+    - name: MinMaxScaler
+      params:
+        inputCol: flux_filled
+        outputCol: flux_minmax
+```
+
+Supported operators are `Imputer`, `StringIndexer`, `VectorAssembler`, `StandardScaler`, and
+`MinMaxScaler`. Spark MLlib transformers are applied directly. Estimators are fitted on the
+pipeline input within the current job and then applied to the same job. The pipeline runs without
+requiring intermediate materialization or external model files. Spark MLlib validates operator
+parameters and schemas.
+
+`StandardScaler` and `MinMaxScaler` scale numeric scalar columns per row while preserving nulls,
+which is suitable for direct delivery to supported Pista destinations. `MinMaxScaler` excludes NaN
+values when computing bounds while preserving NaN and null outputs. Positive and negative infinity
+are not specially supported. If the configured input column is a Spark `Vector` column, they keep
+the native Spark MLlib vector behavior. `StandardScaler` defaults to `withMean=true` in Pista for
+z-score semantics unless `withMean=false` is configured explicitly; `withStd` keeps the Spark
+default of `true`. `VectorAssembler` remains available for vector-valued workflows. Columns
+whose output type is Spark `Vector` require an output destination that can represent them, so choose
+compatible columns under `output` or convert the values before delivery.
+
+In pipeline mode, data-quality `Observation` is attached after configured processors, MLlib stages,
+and output column selection. It is completed by the final output write action, so data-quality
+metrics describe the final delivered columns rather than intermediate MLlib actions.
+
+Use non-empty YAML sequences for column, partition, processor and stage lists. Use mappings of scalar
 values for provider options. Engine settings use the existing Pista key suffixes, for example
 `output.clickhouse.host` maps to `spark.pista.clickhouse.host`. Dotted keys such as
 `machine.count` are literal settings within the engine mapping.
@@ -98,7 +150,7 @@ configuration and keep secrets out of distributable files.
 
 ## Output
 
-In pipeline mode, `spark.pista.pipeline.output.columns` selects columns after the processor chain.
+In pipeline mode, `spark.pista.pipeline.output.columns` selects columns after the processor chain and any configured MLlib stages.
 The same batch Writer options and mode apply to routed outputs. To write to an existing Spark
 DataSource V2 table such as Iceberg, set `spark.pista.pipeline.output.table` instead of the format,
 path, and partition options. Table output defaults to `append`. An explicit `overwrite` replaces

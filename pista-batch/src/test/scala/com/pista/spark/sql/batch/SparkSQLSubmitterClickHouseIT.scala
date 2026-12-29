@@ -73,11 +73,75 @@ class SparkSQLSubmitterClickHouseIT extends BatchSubmitterIT {
     assert(clickhouse.queryLong(s"SELECT sum(id) FROM pista_test.$table") == 3L)
   }
 
+  test("packaged YAML pipelines fit MLlib stages and deliver transformed columns to ClickHouse") {
+    val clickhouse = ContainerSuite.clickhouse
+    val table = createMllibTable(clickhouse)
+    val script = Files.createTempFile("pista-it-mllib-", ".sql")
+    val yaml = Files.createTempFile("pista-it-mllib-", ".yaml")
+    ContainerSuite.registerPath(script)
+    ContainerSuite.registerPath(yaml)
+    Files.write(script,
+      """SELECT 1 AS id, 'b' AS category, CAST(10.0 AS DOUBLE) AS flux
+        |UNION ALL SELECT 2, 'a', CAST(NULL AS DOUBLE)
+        |UNION ALL SELECT 3, 'b', CAST(30.0 AS DOUBLE)
+        |""".stripMargin.getBytes(StandardCharsets.UTF_8))
+    Files.write(yaml,
+      s"""input: {sqlFile: ${script.getFileName}}
+         |transformation:
+         |  stages:
+         |    - name: Imputer
+         |      params: {inputCols: [flux], outputCols: [flux_filled], strategy: mean}
+         |    - name: StringIndexer
+         |      params: {inputCol: category, outputCol: category_idx, stringOrderType: alphabetAsc}
+         |    - name: StandardScaler
+         |      params: {inputCol: flux_filled, outputCol: flux_scaled, withStd: true}
+         |    - name: MinMaxScaler
+         |      params: {inputCol: flux_filled, outputCol: flux_minmax}
+         |output:
+         |  format: clickhouse
+         |  path: pista_test.$table
+         |  mode: append
+         |  columns: [id, flux_filled, category_idx, flux_scaled, flux_minmax]
+         |  clickhouse: {host: ${clickhouse.internalNodeHost(0)}, port: 8123}
+         |""".stripMargin.getBytes(StandardCharsets.UTF_8))
+    val conf = new util.HashMap[String, String]()
+    conf.put("spark.pista.pipeline.config", yaml.getFileName.toString)
+    conf.put("spark.pista.output.options.clickhouse.username", clickhouse.username)
+    conf.put("spark.pista.output.options.clickhouse.password", clickhouse.userPassword)
+
+    val result = sparkRuntime.submitResult(None, util.Collections.emptyMap[String, String](),
+      conf, Seq(yaml, script))
+
+    assert(result.getExitCode == 0, result.getStderr)
+    assert(clickhouse.queryLong(s"SELECT count() FROM pista_test.$table") == 3L)
+    assert(clickhouse.queryLong(s"SELECT sum(flux_filled) FROM pista_test.$table") == 60L)
+    assert(clickhouse.queryLong(s"SELECT sum(category_idx) FROM pista_test.$table") == 2L)
+    assert(clickhouse.queryLong(
+      s"SELECT count() FROM pista_test.$table WHERE abs(flux_scaled + 1) < 1e-9") == 1L)
+    assert(clickhouse.queryLong(
+      s"SELECT count() FROM pista_test.$table WHERE abs(flux_scaled) < 1e-9") == 1L)
+    assert(clickhouse.queryLong(
+      s"SELECT count() FROM pista_test.$table WHERE abs(flux_scaled - 1) < 1e-9") == 1L)
+    assert(clickhouse.queryLong(
+      s"SELECT count() FROM pista_test.$table WHERE abs(flux_minmax - 0.5) < 1e-9") == 1L)
+  }
+
   private def createTable(clickhouse: PistaClickHouseContainer): String = {
     val table = TestDataGenerator.uniqueName("it_submit_ck").toLowerCase
     clickhouse.executeOnEntry(
       s"""CREATE TABLE pista_test.$table ON CLUSTER ck_cluster
          |(id Int32, value String)
+         |ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/$table', '{replica}')
+         |ORDER BY id""".stripMargin)
+    table
+  }
+
+  private def createMllibTable(clickhouse: PistaClickHouseContainer): String = {
+    val table = TestDataGenerator.uniqueName("it_submit_ck_mllib").toLowerCase
+    clickhouse.executeOnEntry(
+      s"""CREATE TABLE pista_test.$table ON CLUSTER ck_cluster
+         |(id Int32, flux_filled Float64, category_idx Float64,
+         | flux_scaled Float64, flux_minmax Float64)
          |ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/$table', '{replica}')
          |ORDER BY id""".stripMargin)
     table

@@ -280,6 +280,40 @@ class SparkSQLSubmitterSuite extends AnyFunSuite with BeforeAndAfterAll {
     }
   }
 
+  test("YAML MLlib stages fit estimators and deliver transformed scalar columns") {
+    withConfiguredJob(None, pipeline = true) { (spark, output) =>
+      val temp = new File(output).toPath.getParent
+      val input = temp.resolve("mllib-input")
+      val yaml = temp.resolve("pipeline.yaml")
+      spark.sql(
+        """SELECT 1 AS id, 'b' AS prov, CAST(10.0 AS DOUBLE) AS flux
+          |UNION ALL SELECT 2, 'a', CAST(NULL AS DOUBLE)
+          |UNION ALL SELECT 3, 'b', CAST(30.0 AS DOUBLE)""".stripMargin)
+        .write.parquet(input.toString)
+      Files.write(yaml,
+        s"""input:
+           |  format: parquet
+           |  path: "$input"
+           |transformation:
+           |  stages:
+           |    - name: Imputer
+           |      params: {inputCols: [flux], outputCols: [flux_filled], strategy: mean}
+           |    - name: StringIndexer
+           |      params: {inputCol: prov, outputCol: prov_idx, stringOrderType: alphabetAsc}
+           |output:
+           |  columns: [id, flux_filled, prov_idx]
+           |""".stripMargin.getBytes(StandardCharsets.UTF_8))
+      spark.conf.set("spark.pista.pipeline.config", yaml.toString)
+
+      SparkSQLSubmitter.submitConfiguredJob(spark)
+
+      val rows = spark.read.parquet(output).collect().sortBy(_.getInt(0))
+      assert(rows.map(_.getInt(0)).toSeq == Seq(1, 2, 3))
+      assert(rows.map(_.getAs[Double]("flux_filled")).toSeq == Seq(10.0, 20.0, 30.0))
+      assert(rows.map(_.getAs[Double]("prov_idx")).toSeq == Seq(1.0, 0.0, 1.0))
+    }
+  }
+
   // ==================== Basic SQL Execution ====================
 
   test("submitSQL should execute a simple SELECT query") {

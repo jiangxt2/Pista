@@ -15,13 +15,20 @@ private[batch] final case class PipelineJobSpec(
     outputColumns: Seq[String],
     outputTable: Option[String],
     output: OutputConfig,
-    materializePath: Option[String]) {
+    materializePath: Option[String],
+    mllibStages: Seq[MllibStage]) {
 
   def prepareInput(df: DataFrame): DataFrame =
     PipelineJobSpec.project(filter.fold(df)(df.filter), inputColumns)
 
+  def applyMllibStages(df: DataFrame): DataFrame =
+    MllibStages.apply(df, mllibStages)
+
+  def projectOutput(df: DataFrame): DataFrame =
+    PipelineJobSpec.project(df, outputColumns)
+
   def write(df: DataFrame): Unit = {
-    val result = PipelineJobSpec.project(df, outputColumns)
+    val result = projectOutput(df)
     outputTable match {
       case Some(table) => OutputRouter.writeTable(result, table, output)
       case None => OutputRouter.write(result, output)
@@ -37,7 +44,9 @@ private[batch] object PipelineJobSpec {
   final case class CatalogTable(name: String) extends Input
   final case class DataSource(config: InputConfig) extends Input
 
-  def fromConf(conf: ConfigReader): PipelineJobSpec = {
+  def fromConf(
+      conf: ConfigReader,
+      mllibStageSpecs: Seq[MllibStageSpec] = Seq.empty): PipelineJobSpec = {
     def setting(entry: OptionalConfigEntry[String]): Option[String] =
       conf.get(entry).map { value =>
         if (value.trim.isEmpty)
@@ -95,7 +104,7 @@ private[batch] object PipelineJobSpec {
     }
 
     PipelineJobSpec(input, setting(inputFilter), columns(inputColumns), columns(outputColumns),
-      targetTable, output, setting(materializePath))
+      targetTable, output, setting(materializePath), MllibStages.build(mllibStageSpecs))
   }
 
   def read(spark: SparkSession, input: Input): DataFrame = input match {

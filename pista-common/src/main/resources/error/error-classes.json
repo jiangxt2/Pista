@@ -6203,6 +6203,12 @@
     ],
     "sqlState": "42000"
   },
+  "PISTA_PIPELINE_MLIB_INVALID": {
+    "message": [
+      "Invalid pipeline MLlib stage <stage>: <reason>."
+    ],
+    "sqlState": "42000"
+  },
   "PISTA_WRITER_NOT_FOUND": {
     "message": [
       "Writer for format <format> not found.",

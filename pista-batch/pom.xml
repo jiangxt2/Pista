@@ -71,6 +71,13 @@
             <scope>provided</scope>
         </dependency>
 
+        <!-- Spark MLlib (provided scope, pipeline feature engineering stages) -->
+        <dependency>
+            <groupId>org.apache.spark</groupId>
+            <artifactId>spark-mllib_${scala.binary.version}</artifactId>
+            <scope>provided</scope>
+        </dependency>
+
         <!-- Iceberg Spark Runtime(test scope,SparkSQLSubmitterIcebergSuite required SparkCatalog) -->
         <dependency>
             <groupId>org.apache.iceberg</groupId>

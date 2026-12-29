@@ -12,7 +12,7 @@ The current lightweight output is JSON Lines through an asynchronous queue. Queu
 
 ## Data quality
 
-Data-quality metrics can be attached to a query through the processor and observation path. A quality failure must follow the configured processor policy and remain visible in the execution report.
+Data-quality metrics can be attached to a query through the processor and observation path. A quality failure must follow the configured processor policy and remain visible in the execution report. In pipeline mode, observation is attached after processors, MLlib stages, and output column selection so the final output write completes the metrics over the delivered columns.
 
 ## Privacy
 

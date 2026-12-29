@@ -67,6 +67,13 @@ object PistaErrors {
   def pipelineFinalQueryRequiredError(): PistaExecutionException =
     new PistaExecutionException("PISTA_PIPELINE_FINAL_QUERY_REQUIRED", Map.empty)
 
+  def pipelineMllibInvalidError(stageNumber: Int, reason: String): PistaConfigException =
+    new PistaConfigException(
+      "PISTA_PIPELINE_MLIB_INVALID",
+      Map(
+        "stage" -> stageNumber.toString,
+        "reason" -> reason))
+
   // ==================== Writer Error ====================
 
   def writerNotFoundError(
