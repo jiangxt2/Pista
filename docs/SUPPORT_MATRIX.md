@@ -1,14 +1,15 @@
 # Support Matrix
 
-This matrix describes the scope of the published
-[2.6.0 GitHub Release](https://github.com/jiangxt2/Pista/releases/tag/v2.6.0).
-Development snapshots carry no stable commitment. Source presence and a successful
-build alone do not extend the supported deployment scope. The release notes
-describe known SBOM and security limitations of the 2.6.0 distribution.
+This matrix describes the Pista 2.7.0 candidate. The
+[2.6.0 release notes](https://github.com/jiangxt2/Pista/releases/tag/v2.6.0)
+describe the previous distribution and its security limitations. The 2.7.0
+candidate retains Doris Spark Connector 25.2.0. The runtime SBOM omits
+dependencies shaded inside that connector, including Netty and Jackson.
+The SBOM scan therefore provides only partial coverage of the submission JAR.
 
 ## Runtime baseline
 
-| Component | 2.6.0 baseline | Status |
+| Component | 2.7.0 baseline | Status |
 |---|---:|---|
 | JDK | 17 | Current build baseline |
 | Scala | 2.12.18 | Current build baseline |
@@ -20,10 +21,13 @@ describe known SBOM and security limitations of the 2.6.0 distribution.
 | Area | Status | Validation boundary |
 |---|---|---|
 | Parameterized single-file batch SQL | Current | JVM unit and submitter integration tests |
+| Declarative batch pipelines | Current | Single-input DataFrame pipelines, YAML configuration and output selection on the documented batch paths |
+| MLlib feature stages | Current | Imputer, StringIndexer, VectorAssembler, StandardScaler and MinMaxScaler with Spark MLlib on the cluster classpath |
 | Catalyst function catalog | Current | Catalog, registration, interpreted, and code-generation tests |
 | ClickHouse batch adapter | Current | Unit tests plus Docker-backed write, overwrite, routing, and resume tests |
 | Doris batch adapter | Current | Unit tests plus Docker-backed write, partition, transaction, and overwrite tests |
 | Native Iceberg SQL integration | Current | Local Hadoop Catalog CTAS, INSERT, replacement, properties and readable snapshot tests |
+| Iceberg pipeline write results | Current | Append and whole-table overwrite on existing catalog tables. The JVM result includes a write ID and an optional snapshot ID. Check the write ID before retrying if snapshot lookup fails. |
 | Iceberg REST Catalog and additional S3/HDFS deployment combinations | Experimental | Require explicit external-service evidence; the REST suite is excluded from default discovery |
 | Metrics and data-quality collection | Current | JVM unit and Spark-local tests |
 | Structured Streaming | Experimental | Spark-local tests; public recovery matrix is incomplete |
