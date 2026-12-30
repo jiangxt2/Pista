@@ -4,9 +4,9 @@ Published stable [GitHub Releases](https://github.com/jiangxt2/Pista/releases) d
 the versions covered by this policy. A source revision or candidate build is not
 itself a published release. The first stable release is
 [2.5.0](https://github.com/jiangxt2/Pista/releases/tag/v2.5.0).
-The published [2.6.0 release](https://github.com/jiangxt2/Pista/releases/tag/v2.6.0)
-and its approved support scope determine its stable commitment. The 2.7.0 candidate uses the same
-runtime baseline. Its release notes will specify the supported scope.
+The [2.7.0 release notes](https://github.com/jiangxt2/Pista/releases/tag/v2.7.0)
+and [support matrix](SUPPORT_MATRIX.md) define the stable scope of Pista 2.7.0.
+Development builds of `2.8.0-SNAPSHOT` carry no stable commitment.
 
 ## Stability levels
 

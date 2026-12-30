@@ -21,9 +21,9 @@ Structured Streaming is experimental. Connector guarantees depend on the target,
 
 ## Quick start
 
-The latest stable distribution is [Pista 2.6.0](https://github.com/jiangxt2/Pista/releases/tag/v2.6.0).
-Download its complete [Spark-submit JAR](https://github.com/jiangxt2/Pista/releases/download/v2.6.0/pista-2.6.0.jar).
-This checkout builds the Pista 2.7.0 release candidate. Maven Central coordinates are not published.
+The latest stable distribution is [Pista 2.7.0](https://github.com/jiangxt2/Pista/releases/tag/v2.7.0).
+Download its complete [Spark-submit JAR](https://github.com/jiangxt2/Pista/releases/download/v2.7.0/pista-2.7.0.jar).
+Builds from master use `2.8.0-SNAPSHOT`. Maven Central coordinates are not published.
 See the [support scope](docs/SUPPORT_MATRIX.md), [stability policy](docs/STABILITY.md), and
 [release process](docs/releases.md) for candidate validation, migration and development-version rules.
 
