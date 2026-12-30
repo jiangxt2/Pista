@@ -69,7 +69,7 @@ spark-submit --class com.pista.spark.sql.batch.SparkSQLSubmitter \
   --files pipeline.yaml,job.sql \
   --conf spark.pista.pipeline.config=pipeline.yaml \
   --conf spark.pista.params.min_id=200 \
-  pista-assembly/target/pista-2.7.0.jar
+  pista-assembly/target/pista-2.8.0-SNAPSHOT.jar
 ```
 
 For each file reference Pista first checks for a readable driver-local file, then tries the

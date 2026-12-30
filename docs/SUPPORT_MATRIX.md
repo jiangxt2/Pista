@@ -1,9 +1,9 @@
 # Support Matrix
 
-This matrix describes the Pista 2.7.0 candidate. The
-[2.6.0 release notes](https://github.com/jiangxt2/Pista/releases/tag/v2.6.0)
-describe the previous distribution and its security limitations. The 2.7.0
-candidate retains Doris Spark Connector 25.2.0. The runtime SBOM omits
+This matrix describes the published Pista 2.7.0 release. The
+[2.7.0 release notes](https://github.com/jiangxt2/Pista/releases/tag/v2.7.0)
+describe known security limitations. Pista 2.7.0 retains Doris Spark Connector 25.2.0.
+The runtime SBOM omits
 dependencies shaded inside that connector, including Netty and Jackson.
 The SBOM scan therefore provides only partial coverage of the submission JAR.
 
